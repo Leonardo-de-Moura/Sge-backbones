@@ -1,0 +1,46 @@
+databases:
+  - name: sge-postgres
+    databaseName: sge_ifce
+    user: sge_ifce
+    plan: 0.5c-1g
+    postgresMajorVersion: "14"
+
+services:
+  - type: web
+    name: sge-backbone-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: 0.5c-512mb
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: ConnectionStrings__DefaultConnection
+        fromDatabase:
+          name: sge-postgres
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_ISSUER
+        value: sge-backbone
+      - key: JWT_AUDIENCE
+        value: sge-ifce-frontend
+      - key: AUTH_AUTO_CONFIRM_EMAILS
+        value: "false"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        value: sge.eventos.cedro@gmail.com
+      - key: EMAIL_FROM_NAME
+        value: SGE IFCE
+      - key: FRONTEND_BASE_URL
+        value: https://sge-dasher.vercel.app
+      - key: ALLOWED_ORIGINS
+        value: https://sge-dasher.vercel.app
+      - key: SEED_ADMIN_NAME
+        value: Administrador SGE-IFCE
+      - key: SEED_ADMIN_EMAIL
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
