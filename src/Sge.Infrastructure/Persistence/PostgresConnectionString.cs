@@ -23,7 +23,7 @@ public static class PostgresConnectionString
             Database = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/')),
             Username = Uri.UnescapeDataString(credentials[0]),
             Password = Uri.UnescapeDataString(credentials[1]),
-            SslMode = SslMode.Require
+            SslMode = SslMode.VerifyFull
         };
 
         var sslMode = uri.Query
@@ -33,7 +33,12 @@ public static class PostgresConnectionString
             .FirstOrDefault(parts => Uri.UnescapeDataString(parts[0]).Equals("sslmode", StringComparison.OrdinalIgnoreCase));
 
         if (sslMode is { Length: 2 })
-            builder.SslMode = Enum.Parse<SslMode>(Uri.UnescapeDataString(sslMode[1]), ignoreCase: true);
+        {
+            var mode = Uri.UnescapeDataString(sslMode[1]).Replace("-", string.Empty, StringComparison.Ordinal);
+            builder.SslMode = Enum.Parse<SslMode>(mode, ignoreCase: true);
+            if (builder.SslMode == SslMode.Require)
+                builder.SslMode = SslMode.VerifyFull;
+        }
 
         return builder.ConnectionString;
     }

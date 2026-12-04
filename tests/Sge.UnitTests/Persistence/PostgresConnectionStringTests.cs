@@ -17,7 +17,25 @@ public sealed class PostgresConnectionStringTests
         normalized.Database.Should().Be("sge_ifce");
         normalized.Username.Should().Be("test@user");
         normalized.Password.Should().Be("p@ss:word");
-        normalized.SslMode.Should().Be(Npgsql.SslMode.Require);
+        normalized.SslMode.Should().Be(Npgsql.SslMode.VerifyFull);
+    }
+
+    [Fact]
+    public void Normalize_ShouldUpgradeRequireSslModeToCertificateValidation()
+    {
+        var normalized = new Npgsql.NpgsqlConnectionStringBuilder(
+            PostgresConnectionString.Normalize("postgres://user:password@db.example.test/sge_ifce?sslmode=require"));
+
+        normalized.SslMode.Should().Be(Npgsql.SslMode.VerifyFull);
+    }
+
+    [Fact]
+    public void Normalize_ShouldPreserveVerifyFullSslModeFromUrl()
+    {
+        var normalized = new Npgsql.NpgsqlConnectionStringBuilder(
+            PostgresConnectionString.Normalize("postgres://user:password@db.example.test/sge_ifce?sslmode=verify-full"));
+
+        normalized.SslMode.Should().Be(Npgsql.SslMode.VerifyFull);
     }
 
     [Fact]
