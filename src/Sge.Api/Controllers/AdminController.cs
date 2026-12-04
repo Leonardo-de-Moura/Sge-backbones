@@ -62,12 +62,12 @@ public sealed class AdminController : ApiControllerBase
         return OkEnvelope(updated, dto.IsActive ? "Conta ativada." : "Conta desativada.");
     }
 
-    [HttpPost("usuarios/{id:guid}/reenviar-confirmacao")]
-    public async Task<ActionResult<ApiResponse<ResendConfirmationResultDto>>> ResendConfirmation(
+    [HttpPost("usuarios/{id:guid}/confirmation-email")]
+    public async Task<ActionResult<ApiResponse<ConfirmationEmailResultDto>>> SendConfirmationEmail(
         Guid id,
         CancellationToken ct)
     {
-        var result = await _adminService.ResendConfirmationAsync(CurrentUserId, id, ct);
+        var result = await _adminService.SendConfirmationEmailAsync(CurrentUserId, id, ct);
         return OkEnvelope(result, "E-mail de confirmação reenviado.");
     }
 

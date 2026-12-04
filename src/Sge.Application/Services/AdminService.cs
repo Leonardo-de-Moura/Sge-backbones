@@ -210,7 +210,7 @@ public sealed class AdminService
         return await GetUserByIdAsync(target.Id, ct);
     }
 
-    public async Task<ResendConfirmationResultDto> ResendConfirmationAsync(Guid adminId, Guid targetId, CancellationToken ct = default)
+    public async Task<ConfirmationEmailResultDto> SendConfirmationEmailAsync(Guid adminId, Guid targetId, CancellationToken ct = default)
     {
         var admin = await _db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Id == adminId, ct);
         var target = await _db.Usuarios.FirstOrDefaultAsync(u => u.Id == targetId, ct)
@@ -243,7 +243,7 @@ public sealed class AdminService
 
         await _emailService.SendEmailConfirmationAsync(target.Email, target.Nome, rawToken, ct);
 
-        return new ResendConfirmationResultDto
+        return new ConfirmationEmailResultDto
         {
             SentTo = target.Email,
             SentAt = now

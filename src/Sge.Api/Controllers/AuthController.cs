@@ -66,21 +66,21 @@ public sealed class AuthController : ApiControllerBase
 
     [AllowAnonymous]
     [HttpPost("confirm-email")]
-    public async Task<ActionResult<ApiResponse<object?>>> ConfirmEmail(
+    public async Task<ActionResult<ApiResponse<EmailConfirmationResultDto>>> ConfirmEmail(
         [FromBody] ConfirmEmailRequestDto dto,
         CancellationToken ct)
     {
-        await _authService.ConfirmEmailAsync(dto.Token, ct);
-        return OkEnvelope<object?>(null, "E-mail confirmado com sucesso.");
+        var result = await _authService.ConfirmEmailAsync(dto.Token, ct);
+        return OkEnvelope(result, "E-mail confirmado com sucesso.");
     }
 
     [AllowAnonymous]
-    [HttpPost("resend-confirmation")]
-    public async Task<ActionResult<ApiResponse<object?>>> ResendConfirmation(
-        [FromBody] ResendConfirmationRequestDto dto,
+    [HttpPost("confirmation-email")]
+    public async Task<ActionResult<ApiResponse<object?>>> RequestConfirmationEmail(
+        [FromBody] ConfirmationEmailRequestDto dto,
         CancellationToken ct)
     {
-        await _authService.ResendConfirmationAsync(dto.Email, ct);
+        await _authService.RequestConfirmationEmailAsync(dto.Email, ct);
         return OkEnvelope<object?>(null, "Se o cadastro existir e estiver pendente, enviaremos um novo e-mail de confirmação.");
     }
 

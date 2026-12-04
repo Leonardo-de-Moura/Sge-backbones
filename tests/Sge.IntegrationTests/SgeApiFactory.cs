@@ -1,13 +1,17 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.Tokens;
 using Sge.Application.Abstractions;
 using Sge.Infrastructure.Persistence;
+using Sge.Infrastructure.Security;
 
 namespace Sge.IntegrationTests;
 
@@ -82,6 +86,20 @@ public sealed class SgeApiFactory : WebApplicationFactory<Program>
 
         builder.ConfigureServices(services =>
         {
+            services.PostConfigure<JwtSettings>(options =>
+            {
+                options.Secret = _jwtSecret;
+                options.Issuer = "sge-backbone-it";
+                options.Audience = "sge-ifce-it";
+            });
+            services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                options.TokenValidationParameters.IssuerSigningKey =
+                    new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSecret));
+                options.TokenValidationParameters.ValidIssuer = "sge-backbone-it";
+                options.TokenValidationParameters.ValidAudience = "sge-ifce-it";
+            });
+
             services.RemoveAll<DbContextOptions<SgeDbContext>>();
             services.RemoveAll<SgeDbContext>();
             services.AddDbContext<SgeDbContext>(opt => opt.UseInMemoryDatabase(_dbName));

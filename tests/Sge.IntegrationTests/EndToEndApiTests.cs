@@ -44,7 +44,7 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         var health = await client.GetAsync("/health");
         health.StatusCode.Should().Be(HttpStatusCode.OK);
         var healthJson = await health.Content.ReadAsStringAsync();
-        healthJson.Should().Contain(""status":"ok"");
+        healthJson.Should().Contain("\"status\":\"ok\"");
 
         var protectedResp = await client.GetAsync("/api/perfil");
         protectedResp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -80,6 +80,9 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         var token = _factory.EmailService.PopLatestConfirmationToken(email);
         var confirmResp = await client.PostAsJsonAsync("/api/auth/confirm-email", new ConfirmEmailRequestDto { Token = token });
         confirmResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var confirmation = await ReadEnvelopeAsync<EmailConfirmationResultDto>(confirmResp);
+        confirmation.Email.Should().Be(email);
+        confirmation.Role.Should().Be("Aluno");
 
         // 4. Login
         var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequestDto
@@ -234,10 +237,14 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         var metrics = await ReadEnvelopeAsync<AdminMetricsDto>(metricsResp);
         metrics.TotalUsers.Should().BeGreaterThanOrEqualTo(3);
 
-        var revokeResp = await adminClient.PatchAsJsonAsync($"/api/admin/certificados/{certId}/revogar", new RevokeCertificateRequestDto
+        using var revokeRequest = new HttpRequestMessage(HttpMethod.Patch, $"/api/admin/certificados/{certId}/revogar")
         {
-            Reason = "Teste de auditoria"
-        });
+            Content = JsonContent.Create(new RevokeCertificateRequestDto
+            {
+                Reason = "Teste de auditoria"
+            })
+        };
+        var revokeResp = await adminClient.SendAsync(revokeRequest);
         revokeResp.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var valAfterRevoke = await anonClient.GetAsync($"/api/certificates/validate/{validationCode}");
@@ -246,6 +253,6 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         var auditResp = await adminClient.GetAsync("/api/admin/auditoria?limit=20");
         auditResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var audits = await ReadEnvelopeAsync<List<AuditLogEntryDto>>(auditResp);
-        audits.Should().Contain(a => a.Action == "REVOKE_CERTIFICATE");
+        audits.Should().Contain(a => a.Action == "REVOGAR_CERTIFICADO");
     }
 }

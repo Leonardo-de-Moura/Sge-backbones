@@ -64,9 +64,9 @@ public sealed class ConfirmEmailValidator : AbstractValidator<ConfirmEmailReques
     }
 }
 
-public sealed class ResendConfirmationValidator : AbstractValidator<ResendConfirmationRequestDto>
+public sealed class ConfirmationEmailRequestValidator : AbstractValidator<ConfirmationEmailRequestDto>
 {
-    public ResendConfirmationValidator()
+    public ConfirmationEmailRequestValidator()
     {
         RuleFor(x => x.Email).NotEmpty().EmailAddress().WithMessage("Informe um e-mail válido.");
     }

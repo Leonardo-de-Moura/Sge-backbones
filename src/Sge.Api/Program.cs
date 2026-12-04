@@ -57,15 +57,18 @@ builder.Services.Configure<JwtSettings>(options =>
         options.Audience = envAudience;
 });
 
-builder.Services.Configure<ResendSettings>(options =>
+builder.Services.Configure<BrevoSettings>(options =>
 {
-    builder.Configuration.GetSection(ResendSettings.SectionName).Bind(options);
-    var envKey = builder.Configuration["RESEND_API_KEY"];
+    builder.Configuration.GetSection(BrevoSettings.SectionName).Bind(options);
+    var envKey = builder.Configuration["BREVO_API_KEY"];
     if (!string.IsNullOrWhiteSpace(envKey))
         options.ApiKey = envKey;
-    var envFrom = builder.Configuration["RESEND_FROM_EMAIL"];
+    var envFrom = builder.Configuration["EMAIL_FROM_ADDRESS"];
     if (!string.IsNullOrWhiteSpace(envFrom))
-        options.FromEmail = envFrom;
+        options.FromAddress = envFrom;
+    var envFromName = builder.Configuration["EMAIL_FROM_NAME"];
+    if (!string.IsNullOrWhiteSpace(envFromName))
+        options.FromName = envFromName;
 });
 
 // EF Core 6 + PostgreSQL
@@ -90,9 +93,9 @@ builder.Services.AddSingleton<ICertificatePdfGenerator, CertificatePdfGenerator>
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<DatabaseSeeder>();
 
-builder.Services.AddHttpClient<IEmailService, ResendEmailService>(client =>
+builder.Services.AddHttpClient<IEmailService, BrevoEmailService>(client =>
 {
-    client.BaseAddress = new Uri("https://api.resend.com/");
+    client.BaseAddress = new Uri("https://api.brevo.com/v3/");
     client.Timeout = TimeSpan.FromSeconds(10);
 });
 
@@ -140,8 +143,8 @@ builder.Services.AddCors(options =>
 
 // JWT Bearer Authentication
 var jwtSecret = builder.Configuration["JWT_SECRET"] ?? builder.Configuration["Jwt:Secret"];
-var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? builder.Configuration["JWT_ISSUER"] ?? "sge-backbone";
-var jwtAudience = builder.Configuration["Jwt:Audience"] ?? builder.Configuration["JWT_AUDIENCE"] ?? "sge-ifce-frontend";
+var jwtIssuer = builder.Configuration["JWT_ISSUER"] ?? builder.Configuration["Jwt:Issuer"] ?? "sge-backbone";
+var jwtAudience = builder.Configuration["JWT_AUDIENCE"] ?? builder.Configuration["Jwt:Audience"] ?? "sge-ifce-frontend";
 
 if (string.IsNullOrWhiteSpace(jwtSecret) || jwtSecret.Length < 32)
 {

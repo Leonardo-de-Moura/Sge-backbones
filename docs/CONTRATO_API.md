@@ -103,7 +103,7 @@ Em caso de erro (`400`, `401`, `403`, `404`, `409`, `422`, `423`, `429`, `500`):
   "createdAt": "2026-12-03T18:00:00.000Z"
 }
 ```
-- **Comportamento**: Cria usuário com papel `Aluno`, senha hash BCrypt (cost >= 12), gera token de confirmação de e-mail (hash SHA-256 em `tokens_email`) e envia link via Resend.
+- **Comportamento**: Cria usuário com papel `Aluno`, senha hash BCrypt (cost >= 12), gera token de confirmação de e-mail (hash SHA-256 em `tokens_email`) e envia link via Brevo.
 - **Erros**: `400` (validação FluentValidation), `409` (e-mail ou matrícula já cadastrados), `429`.
 
 #### `POST /api/auth/register/teacher`
@@ -124,10 +124,10 @@ Em caso de erro (`400`, `401`, `403`, `404`, `409`, `422`, `423`, `429`, `500`):
 #### `POST /api/auth/confirm-email` *(Novo no backend para fluxo seguro)*
 - **Auth**: Anônimo
 - **Request**: `{ "token": "<token-opaco-do-email>" }`
-- **Response (`200 OK`)**: `data: null`, `message: "E-mail confirmado com sucesso."`
+- **Response (`200 OK`)**: `data: { "email": "usuario@ifce.edu.br", "role": "Aluno" }`, `message: "E-mail confirmado com sucesso."`. O frontend usa o papel para abrir o portal correto e pré-preenche o e-mail; a pessoa ainda informa a senha para entrar.
 - **Erros**: `400` (token expirado/já utilizado), `404` (token inválido).
 
-#### `POST /api/auth/resend-confirmation` *(Novo no backend para fluxo seguro)*
+#### `POST /api/auth/confirmation-email` *(Solicita um link de confirmação)*
 - **Auth**: Anônimo (Rate Limit estrito)
 - **Request**: `{ "email": "usuario@ifce.edu.br" }`
 - **Response (`200 OK`)**: `data: null`, `message: "Se o cadastro existir e estiver pendente, enviaremos um novo e-mail de confirmação."` *(anti-enumeração)*.
@@ -529,7 +529,7 @@ Todas as rotas exigem `AdminOnly` (`401` sem JWT válido, `403` se papel < `Admi
 | `GET` | `/api/admin/usuarios/{id}` | `-` | `AdminUserSummaryDto` | `401`, `403`, `404` |
 | `PATCH` | `/api/admin/usuarios/{id}/papel` | `{ role }` | `AdminUserSummaryDto` | `400`, `404`, `409` (auto-rebaixamento ou último admin ativo) |
 | `PATCH` | `/api/admin/usuarios/{id}/status` | `{ isActive }` | `AdminUserSummaryDto` | `400`, `404`, `409` (auto-desativação ou último admin ativo) |
-| `POST` | `/api/admin/usuarios/{id}/reenviar-confirmacao` | `{}` | `{ sentTo, sentAt }` | `404`, `409` (já confirmado) |
+| `POST` | `/api/admin/usuarios/{id}/confirmation-email` | `{}` | `{ sentTo, sentAt }` | `404`, `409` (já confirmado) |
 | `GET` | `/api/admin/eventos` | `?search=&status=` | `AdminEventItemDto[]` | `401`, `403` |
 | `PUT` | `/api/admin/eventos/{id}` | `UpdateEventRequest` | `AdminEventItemDto` | `400`, `404`, `409` |
 | `PATCH` | `/api/admin/eventos/{id}/cancelar` | `{ reason? }` | `AdminEventItemDto` | `404`, `409` |
@@ -547,8 +547,8 @@ Todas as rotas exigem `AdminOnly` (`401` sem JWT válido, `403` se papel < `Admi
 |---|---|---|---|
 | **Envelope HTTP** | `{ success, message, data, errors }` em 2xx e erros (`httpClient.ts`) | Envelope `ApiResponse<T>` padronizado para 2xx e erros (wrapper sobre exceções/validações) | Alinhado |
 | **Auth — Refresh** | `POST /api/auth/refresh` usando cookie `HttpOnly` `sge_refresh`, retornando `{ token, expiresAt, user }` | Exatamente `POST /api/auth/refresh` com rotação em hash SHA-256 + detecção de reuso | Alinhado |
-| **Auth — Cadastro** | `POST /api/auth/register/student` e `/teacher`, depois `RegisterPage.tsx` tenta login imediato | Cadastro cria usuário com `emailConfirmed: false` e envia e-mail via Resend; login exige `emailConfirmed: true` | **Divergência documentada** (`AJUSTES_FRONTEND.md` #3) |
-| **Auth — Confirmação** | Não possui página `/confirmar-email` ainda | `POST /api/auth/confirm-email` e `POST /api/auth/resend-confirmation` | **Novo no backend** (`AJUSTES_FRONTEND.md` #3) |
+| **Auth — Cadastro** | `POST /api/auth/register/student` e `/teacher`, então mostra confirmação pendente | Cadastro cria usuário com `emailConfirmed: false` e envia e-mail via Brevo; login exige `emailConfirmed: true` | Alinhado |
+| **Auth — Confirmação** | Página pública `/confirmar-email` lê `?token=...` e permite solicitar outro link | `POST /api/auth/confirm-email` e `POST /api/auth/confirmation-email` | Alinhado |
 | **Auth — Admin Setup** | `GET /api/auth/admin-bootstrap-status` e `POST /api/auth/admin-bootstrap` | Admin inicial semeado por `SEED_ADMIN_EMAIL`/`SEED_ADMIN_PASSWORD`; `admin-bootstrap-status` retorna `requiresSetup: false` e bootstrap público desabilitado | **Divergência de segurança** (`AJUSTES_FRONTEND.md` #4) |
 | **Perfil** | `GET /api/auth/profile` (somente leitura na UI atual) | Mantém `GET /api/auth/profile` + entrega `GET /api/perfil`, `PUT /api/perfil`, `PATCH /api/perfil/senha` | Alinhado + extensível |
 | **Eventos — Rotas** | Chama `/api/events`, `/api/events/{id}`, `/api/events/dashboard/stats`, `/api/events/{id}/qrcode` | Expõe `/api/events/*` exatamente como o front consome | Alinhado (`AJUSTES_FRONTEND.md` #1) |

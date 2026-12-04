@@ -31,6 +31,7 @@ services:
         condition: service_healthy
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      PORT: 8080
       ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-sge_ifce};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Jwt__Secret: ${JWT_SECRET:?Defina JWT_SECRET com ao menos 32 chars no .env}
       Jwt__Issuer: ${JWT_ISSUER:-sge-backbone}
@@ -38,9 +39,10 @@ services:
       Jwt__AccessTokenMinutes: ${JWT_ACCESS_MINUTES:-15}
       Jwt__RefreshTokenDays: ${JWT_REFRESH_DAYS:-7}
       Auth__AutoConfirmEmails: ${AUTH_AUTO_CONFIRM_EMAILS:-false}
-      Resend__ApiKey: ${RESEND_API_KEY:-}
-      Resend__FromEmail: ${RESEND_FROM_EMAIL:-no-reply@sge-ifce.edu.br}
-      FrontendUrl: ${FRONTEND_URL:-http://localhost:3000}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:-}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-SGE-IFCE}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
       Cors__AllowedOrigins: ${ALLOWED_ORIGINS:-http://localhost:3000}
       SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-Administrador SGE-IFCE}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}

@@ -1,18 +1,14 @@
 # Ajustes Recomendados no Frontend (`frontend/`)
 
-> O repositório `frontend/` permanece **somente leitura** durante a construção do `Sge-backbone`. Todas as divergências, suposições e pontos de atenção identificados durante a leitura completa do código-fonte do React estão listados abaixo para eventual alinhamento futuro no frontend.
+> Este documento registra alinhamentos e pontos de atenção entre o frontend `sge-dash/` e o backend `Sge-backbone/`.
 
 ---
 
-## 1. Fluxo de Cadastro + Confirmação de E-mail Obrigatória (Impacto Alto)
-- **Situação atual no front** (`src/features/auth/pages/RegisterPage.tsx`, linhas 54–84):
-  Logo após `authService.registerStudent(...)` ou `authService.registerTeacher(...)`, o frontend chama imediatamente `loginWithCredentials(values.email, values.password)` e redireciona o usuário para o painel logado. Além disso, não há página nem serviço no front para `POST /api/auth/confirm-email` e `POST /api/auth/resend-confirmation`.
-- **Comportamento seguro da API (`Sge-backbone`)**:
-  Novos usuários nascem com `emailConfirmed = false` e recebem um e-mail via Resend contendo o link de confirmação (`${FRONTEND_URL}/confirmar-email?token=...`). O login (`POST /api/auth/login`) bloqueia usuários com `emailConfirmed == false` retornando `403 Forbidden` (`"Confirme seu e-mail antes de acessar o sistema."`).
-- **Ajuste necessário no front**:
-  1. Remover a chamada automática de `loginWithCredentials` em `RegisterPage.tsx` e redirecionar para uma tela informativa ("Verifique seu e-mail institucional").
-  2. Adicionar rota `/confirmar-email` (`ConfirmEmailPage.tsx`) que lê `?token=...` da URL e chama `POST /api/auth/confirm-email`.
-  3. Adicionar ação/botão de reenvio chamando `POST /api/auth/resend-confirmation` (`{ email }`).
+## 1. Fluxo de Cadastro + Confirmação de E-mail
+- Após o cadastro, `RegisterPage.tsx` encaminha para `/email-enviado` sem iniciar sessão.
+- `ConfirmEmailPage.tsx` lê `?token=...` e chama `POST /api/auth/confirm-email`. Ao confirmar, o backend retorna e-mail e papel para abrir o portal correto com o endereço pré-preenchido; a pessoa informa a senha para entrar. A tela também permite solicitar um novo link via `POST /api/auth/confirmation-email` (`{ email }`).
+- O backend cria novos usuários com `emailConfirmed = false`; login exige confirmação. Em ambiente `Development`, a opção `Auth:AutoConfirmEmails` permite confirmação automática apenas quando explicitamente habilitada.
+- O Brevo envia os links para `${FRONTEND_BASE_URL}/confirmar-email?token=...`.
 
 ---
 
@@ -92,9 +88,9 @@
   - `ResetPasswordPage.tsx` lê `?token=...` na rota `/reset-password`.
   - `TeacherQrCodePage.tsx` gera o QR apontando para `${VITE_PUBLIC_APP_URL || window.location.origin}/aluno/check-in?token=${token}`.
 - **Alinhamento no `Sge-backbone`**:
-  O backend usará `FRONTEND_URL` (variável de ambiente) para montar os links nos e-mails do Resend:
-  - Reset de senha: `${FRONTEND_URL}/reset-password?token={rawToken}`
-  - Confirmação de e-mail: `${FRONTEND_URL}/confirmar-email?token={rawToken}`
+  O backend usa `FRONTEND_BASE_URL` para montar os links de e-mail:
+  - Reset de senha: `${FRONTEND_BASE_URL}/reset-password?token={rawToken}`
+  - Confirmação de e-mail: `${FRONTEND_BASE_URL}/confirmar-email?token={rawToken}`
 
 ---
 

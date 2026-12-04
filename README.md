@@ -19,7 +19,7 @@ Sge-backbone/
 ├── src/
 │   ├── Sge.Domain/                     # Entidades, enums, mapeamentos e exceções de domínio
 │   ├── Sge.Application/                # DTOs, validadores FluentValidation e serviços de caso de uso
-│   ├── Sge.Infrastructure/             # EF Core 6 (Npgsql), migrations, seed, BCrypt, JWT, Resend, PDF
+│   ├── Sge.Infrastructure/             # EF Core 6 (Npgsql), migrations, seed, BCrypt, JWT, Brevo, PDF
 │   └── Sge.Api/                        # Controllers REST, middlewares de segurança, filtros e Program.cs
 └── tests/
     ├── Sge.UnitTests/                  # Testes unitários de segurança, regras de domínio e validadores
@@ -33,7 +33,7 @@ Sge-backbone/
 - **JWT Bearer 6.0.33** (`HS256`, `ClockSkew = TimeSpan.Zero`) + **BCrypt.Net-Next 4.0.3** (work factor 12)
 - **FluentValidation 11.9.2** com filtro global de validação e envelope padrão `ApiResponse<T>`
 - **Serilog** estruturado, **AspNetCoreRateLimit 5.0.0** e **Swashbuckle** (habilitado apenas em `Development`)
-- **Resend REST API** via `HttpClient` tipado (`ResendEmailService`, sem uso de SMTP)
+- **Brevo Transactional Email API** via `HttpClient` tipado (`BrevoEmailService`, sem SDK/SMTP)
 
 ## Controles de Segurança
 
@@ -47,10 +47,11 @@ Sge-backbone/
 1. **Configure as variáveis de ambiente**:
    ```bash
    cp .env.example .env
-   # Preencha POSTGRES_PASSWORD, JWT_SECRET (>= 32 chars), RESEND_API_KEY,
-   # SEED_ADMIN_EMAIL e SEED_ADMIN_PASSWORD antes de subir.
+   # Preencha POSTGRES_PASSWORD, JWT_SECRET (>= 32 chars), BREVO_API_KEY,
+   # EMAIL_FROM_ADDRESS, FRONTEND_BASE_URL, SEED_ADMIN_EMAIL e SEED_ADMIN_PASSWORD antes de subir.
    ```
    Para desenvolvimento local sem sobrescrever `.env`, execute `npm run backend:setup-local` na raiz do workspace. Isso cria `.env.local` com credenciais aleatórias; o arquivo é ignorado pelo Git e não deve ser usado em produção.
+   No Brevo, configure a API key e verifique o domínio/remetente usado em `EMAIL_FROM_ADDRESS`.
 
 2. **Suba PostgreSQL + API via Docker Compose**:
    ```bash
@@ -85,3 +86,9 @@ dotnet test Sge-backbone.sln
 - [docs/CONTRATO_API.md](docs/CONTRATO_API.md)
 - [docs/MODELO_DADOS.md](docs/MODELO_DADOS.md)
 - [docs/AJUSTES_FRONTEND.md](docs/AJUSTES_FRONTEND.md)
+
+## Deploy no Render
+
+O blueprint `../render.yaml` cria um PostgreSQL gerenciado e o serviço web Docker da API. Ao aplicar o Blueprint, preencha os valores secretos solicitados pelo Render: `BREVO_API_KEY`, `FRONTEND_BASE_URL`, `ALLOWED_ORIGINS`, `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD`. O JWT é gerado pelo Render. O serviço executa as migrations EF Core na inicialização; use o banco novo criado pelo Blueprint e não aplique `db/001_initial_schema.sql` manualmente nesse banco.
+
+Depois do primeiro deploy, copie o domínio HTTPS do serviço API para o rewrite em `sge-dash/vercel.json`. Configure `FRONTEND_BASE_URL` e `ALLOWED_ORIGINS` com a origem pública exata do frontend. Revogue a chave antiga do Brevo que estava indevidamente presente na versão anterior de `.env.example` e use somente uma nova chave em segredos locais ignorados pelo Git e no painel do Render.

@@ -82,7 +82,7 @@ public sealed class UpdateUserStatusRequestDto
     public bool IsActive { get; set; }
 }
 
-public sealed class ResendConfirmationResultDto
+public sealed class ConfirmationEmailResultDto
 {
     public string SentTo { get; init; } = string.Empty;
     public DateTimeOffset SentAt { get; init; }

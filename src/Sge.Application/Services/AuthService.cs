@@ -154,7 +154,7 @@ public sealed class AuthService
         return MapUserDto(user);
     }
 
-    public async Task ConfirmEmailAsync(string rawToken, CancellationToken ct = default)
+    public async Task<EmailConfirmationResultDto> ConfirmEmailAsync(string rawToken, CancellationToken ct = default)
     {
         var hash = _tokenService.HashToken(rawToken.Trim());
         var now = _clock.UtcNow;
@@ -173,9 +173,15 @@ public sealed class AuthService
         token.Usuario.EmailConfirmado = true;
         token.Usuario.AtualizadoEm = now;
         await _db.SaveChangesAsync(ct);
+
+        return new EmailConfirmationResultDto
+        {
+            Email = token.Usuario.Email,
+            Role = token.Usuario.Papel.ToApiString()
+        };
     }
 
-    public async Task ResendConfirmationAsync(string rawEmail, CancellationToken ct = default)
+    public async Task RequestConfirmationEmailAsync(string rawEmail, CancellationToken ct = default)
     {
         var email = rawEmail.Trim().ToLowerInvariant();
         var user = await _db.Usuarios.FirstOrDefaultAsync(u => u.Email == email, ct);

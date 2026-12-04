@@ -65,7 +65,13 @@ public sealed class ConfirmEmailRequestDto
     public string Token { get; set; } = string.Empty;
 }
 
-public sealed class ResendConfirmationRequestDto
+public sealed class EmailConfirmationResultDto
+{
+    public string Email { get; init; } = string.Empty;
+    public string Role { get; init; } = "Aluno";
+}
+
+public sealed class ConfirmationEmailRequestDto
 {
     public string Email { get; set; } = string.Empty;
 }

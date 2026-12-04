@@ -15,8 +15,7 @@ RUN dotnet publish src/Sge.Api/Sge.Api.csproj \
 
 FROM mcr.microsoft.com/dotnet/aspnet:6.0 AS runtime
 WORKDIR /app
-ENV ASPNETCORE_URLS=http://+:8080
-EXPOSE 8080
+EXPOSE 8080 10000
 
 COPY --from=build /app/publish .
-ENTRYPOINT ["dotnet", "Sge.Api.dll"]
+ENTRYPOINT ["sh", "-c", "ASPNETCORE_URLS=http://+:${PORT:-8080} exec dotnet Sge.Api.dll"]
