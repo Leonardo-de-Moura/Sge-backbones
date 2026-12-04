@@ -1,0 +1,104 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Sge.Application.Abstractions;
+using Sge.Infrastructure.Persistence;
+
+namespace Sge.IntegrationTests;
+
+public sealed class FakeEmailService : IEmailService
+{
+    public ConcurrentDictionary<string, ConcurrentQueue<string>> ConfirmationTokens { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public ConcurrentDictionary<string, ConcurrentQueue<string>> PasswordResetTokens { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public Task SendEmailConfirmationAsync(string toEmail, string recipientName, string rawToken, CancellationToken ct = default)
+    {
+        var queue = ConfirmationTokens.GetOrAdd(toEmail, _ => new ConcurrentQueue<string>());
+        queue.Enqueue(rawToken);
+        return Task.CompletedTask;
+    }
+
+    public Task SendPasswordResetAsync(string toEmail, string recipientName, string rawToken, CancellationToken ct = default)
+    {
+        var queue = PasswordResetTokens.GetOrAdd(toEmail, _ => new ConcurrentQueue<string>());
+        queue.Enqueue(rawToken);
+        return Task.CompletedTask;
+    }
+
+    public string PopLatestConfirmationToken(string email)
+    {
+        if (ConfirmationTokens.TryGetValue(email, out var queue))
+        {
+            string? latest = null;
+            while (queue.TryDequeue(out var item)) latest = item;
+            if (latest is not null) return latest;
+        }
+        throw new InvalidOperationException($"Nenhum token de confirmação encontrado para {email}.");
+    }
+
+    public string PopLatestResetToken(string email)
+    {
+        if (PasswordResetTokens.TryGetValue(email, out var queue))
+        {
+            string? latest = null;
+            while (queue.TryDequeue(out var item)) latest = item;
+            if (latest is not null) return latest;
+        }
+        throw new InvalidOperationException($"Nenhum token de redefinição encontrado para {email}.");
+    }
+}
+
+public sealed class SgeApiFactory : WebApplicationFactory<Program>
+{
+    private readonly string _dbName = $"sge-integration-{Guid.NewGuid():N}";
+    private readonly string _jwtSecret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+
+    public FakeEmailService EmailService { get; } = new();
+    public string AdminEmail { get; } = "admin.integracao@ifce.edu.br";
+    public string AdminPassword { get; } = $"AdmTest@{Guid.NewGuid():N}1!";
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+
+        builder.ConfigureAppConfiguration((_, config) =>
+        {
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["JWT_SECRET"] = _jwtSecret,
+                ["JWT_ISSUER"] = "sge-backbone-it",
+                ["JWT_AUDIENCE"] = "sge-ifce-it",
+                ["SEED_ADMIN_EMAIL"] = AdminEmail,
+                ["SEED_ADMIN_PASSWORD"] = AdminPassword,
+                ["SEED_ADMIN_NAME"] = "Administrador Integração",
+                ["Cors:AllowedOrigins"] = "http://localhost:3000"
+            });
+        });
+
+        builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<DbContextOptions<SgeDbContext>>();
+            services.RemoveAll<SgeDbContext>();
+            services.AddDbContext<SgeDbContext>(opt => opt.UseInMemoryDatabase(_dbName));
+
+            services.RemoveAll<IEmailService>();
+            services.AddSingleton<IEmailService>(EmailService);
+        });
+    }
+
+    public HttpClient CreateIsolatedClient(string fakeIp = "10.20.0.1")
+    {
+        var client = CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        client.DefaultRequestHeaders.Add("X-Forwarded-For", fakeIp);
+        return client;
+    }
+}

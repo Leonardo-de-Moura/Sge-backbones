@@ -1,0 +1,87 @@
+# Sge-backbone
+
+Backend REST do **SGE-IFCE** (Sistema de Gerenciamento de Eventos do IFCE), construído em **C# / .NET 6.0** com Clean Architecture, PostgreSQL 14+, autenticação JWT + refresh token opaco com rotação e RBAC hierárquico (`Administrador > Professor > Aluno`).
+
+## Arquitetura e Estrutura
+
+```text
+Sge-backbone/
+├── Sge-backbone.sln
+├── Dockerfile
+├── docker-compose.yml
+├── .env.example
+├── db/
+│   └── 001_initial_schema.sql          # Schema PostgreSQL 14+ idempotente + __EFMigrationsHistory
+├── docs/
+│   ├── CONTRATO_API.md                 # Contrato REST completo (Front espera x API entrega)
+│   ├── AJUSTES_FRONTEND.md             # Recomendações e divergências mapeadas no frontend
+│   └── MODELO_DADOS.md                 # Diagrama ER e dicionário de dados PostgreSQL
+├── src/
+│   ├── Sge.Domain/                     # Entidades, enums, mapeamentos e exceções de domínio
+│   ├── Sge.Application/                # DTOs, validadores FluentValidation e serviços de caso de uso
+│   ├── Sge.Infrastructure/             # EF Core 6 (Npgsql), migrations, seed, BCrypt, JWT, Resend, PDF
+│   └── Sge.Api/                        # Controllers REST, middlewares de segurança, filtros e Program.cs
+└── tests/
+    ├── Sge.UnitTests/                  # Testes unitários de segurança, regras de domínio e validadores
+    └── Sge.IntegrationTests/           # Testes end-to-end com WebApplicationFactory<Program>
+```
+
+## Stack Obrigatória
+
+- **.NET 6.0 (`net6.0`)** — ASP.NET Core Web API com Controllers
+- **Entity Framework Core 6.0.33** + **Npgsql.EntityFrameworkCore.PostgreSQL 6.0.29** (PostgreSQL 14+)
+- **JWT Bearer 6.0.33** (`HS256`, `ClockSkew = TimeSpan.Zero`) + **BCrypt.Net-Next 4.0.3** (work factor 12)
+- **FluentValidation 11.9.2** com filtro global de validação e envelope padrão `ApiResponse<T>`
+- **Serilog** estruturado, **AspNetCoreRateLimit 5.0.0** e **Swashbuckle** (habilitado apenas em `Development`)
+- **Resend REST API** via `HttpClient` tipado (`ResendEmailService`, sem uso de SMTP)
+
+## Controles de Segurança
+
+- **Autenticação e sessão**: access token JWT curto (15 min) e refresh token opaco CSPRNG em cookie `HttpOnly` (`SameSite=None; Secure; Partitioned` em HTTPS/produção), armazenado apenas como hash SHA-256 no banco, com rotação por uso e revogação de toda a família em caso de reuso.
+- **Proteção de conta**: confirmação obrigatória de e-mail, política de senha forte, bloqueio temporário após 5 falhas consecutivas (HTTP `423`), mensagens genéricas em login/esqueci-senha e revogação de refresh tokens após redefinição de senha.
+- **Autorização e integridade**: `FallbackPolicy` exigindo usuário autenticado por padrão, `[AllowAnonymous]` apenas nas rotas públicas explicitamente marcadas, verificação de propriedade (`organizador_id == actorId`) contra IDOR e proteção administrativa contra auto-rebaixamento, auto-desativação ou remoção do último administrador ativo.
+- **Proteção HTTP e dados**: CORS restrito por allowlist (`Cors:AllowedOrigins`), cabeçalhos de segurança (`X-Content-Type-Options`, `Content-Security-Policy`, `Referrer-Policy`, `Cache-Control: no-store` em `/api/auth`), rate limiting por IP/endpoint e exclusão lógica + controle de concorrência otimista (`xmin`) em eventos e inscrições.
+
+## Configuração e Execução
+
+1. **Configure as variáveis de ambiente**:
+   ```bash
+   cp .env.example .env
+   # Preencha POSTGRES_PASSWORD, JWT_SECRET (>= 32 chars), RESEND_API_KEY,
+   # SEED_ADMIN_EMAIL e SEED_ADMIN_PASSWORD antes de subir.
+   ```
+   Para desenvolvimento local sem sobrescrever `.env`, execute `npm run backend:setup-local` na raiz do workspace. Isso cria `.env.local` com credenciais aleatórias; o arquivo é ignorado pelo Git e não deve ser usado em produção.
+
+2. **Suba PostgreSQL + API via Docker Compose**:
+   ```bash
+   docker compose --env-file .env.local up --build
+   ```
+   A API ficará disponível em `http://localhost:5000` (health check em `GET /health`).
+
+3. **Execução local com .NET 6 SDK**:
+   ```bash
+   dotnet restore Sge-backbone.sln
+   dotnet ef database update --project src/Sge.Infrastructure --startup-project src/Sge.Api
+   dotnet run --project src/Sge.Api
+   ```
+
+4. **Schema SQL alternativo (idempotente)**:
+   Caso deseje provisionar o banco manualmente antes da aplicação iniciar:
+   ```bash
+   psql "$DATABASE_URL" -f db/001_initial_schema.sql
+   ```
+
+## Testes Automatizados
+
+```bash
+dotnet test Sge-backbone.sln
+```
+
+- `Sge.UnitTests`: valida ciclo de refresh/reuso, lockout, ownership de eventos, lotação de vagas, pré-requisito de presença para certificados, revogação, proteção do último admin e regras FluentValidation.
+- `Sge.IntegrationTests`: executa fluxos completos HTTP via `WebApplicationFactory<Program>` cobrindo `/health`, autenticação com cookies, RBAC `401`/`403`, ciclo evento → QR Code → check-in → emissão/validação/download PDF de certificado e auditoria administrativa.
+
+## Documentação Complementar
+
+- [docs/CONTRATO_API.md](docs/CONTRATO_API.md)
+- [docs/MODELO_DADOS.md](docs/MODELO_DADOS.md)
+- [docs/AJUSTES_FRONTEND.md](docs/AJUSTES_FRONTEND.md)
