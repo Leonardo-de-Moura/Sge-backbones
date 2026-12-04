@@ -79,7 +79,7 @@ if (!string.Equals(builder.Environment.EnvironmentName, "Testing", StringCompari
         opt.UseNpgsql(
             string.IsNullOrWhiteSpace(connectionString)
                 ? "Host=localhost;Port=5432;Database=sge_ifce;Username=postgres;Password=postgres"
-                : connectionString,
+                : PostgresConnectionString.Normalize(connectionString),
             npgsql => npgsql.MigrationsAssembly(typeof(SgeDbContext).Assembly.FullName)));
 }
 
