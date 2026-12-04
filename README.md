@@ -89,6 +89,8 @@ dotnet test Sge-backbone.sln
 
 ## Deploy no Render
 
-O blueprint `render.yaml` cria um PostgreSQL gerenciado e o serviço web Docker da API. Ele já usa `https://sge-dasher.vercel.app` para `FRONTEND_BASE_URL` e `ALLOWED_ORIGINS`. Ao aplicar o Blueprint, preencha os valores secretos solicitados pelo Render: `BREVO_API_KEY`, `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD`. O JWT é gerado pelo Render. O serviço executa as migrations EF Core na inicialização; use o banco novo criado pelo Blueprint e não aplique `db/001_initial_schema.sql` manualmente nesse banco.
+O blueprint `render.yaml` cria um PostgreSQL gerenciado e o serviço web Docker da API no plano gratuito. Ele já usa `https://sge-dasher.vercel.app` para `FRONTEND_BASE_URL` e `ALLOWED_ORIGINS`. Ao aplicar o Blueprint, preencha os valores secretos solicitados pelo Render: `BREVO_API_KEY`, `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD`. O JWT é gerado pelo Render. O serviço executa as migrations EF Core na inicialização; use o banco novo criado pelo Blueprint e não aplique `db/001_initial_schema.sql` manualmente nesse banco.
+
+**Limitações importantes do plano gratuito:** a API hiberna após 15 minutos sem tráfego e pode levar cerca de um minuto para voltar; o PostgreSQL gratuito expira 30 dias após a criação, tem armazenamento limitado e não oferece backups. Use-o apenas para teste/demonstração, não para dados importantes ou produção. Faça upgrade do banco antes do vencimento para preservar a disponibilidade.
 
 Depois do primeiro deploy, copie o domínio HTTPS do serviço API para o rewrite em `sge-dash/vercel.json`. Revogue a chave antiga do Brevo que estava indevidamente presente na versão anterior de `.env.example` e use somente uma nova chave em segredos locais ignorados pelo Git e no painel do Render.

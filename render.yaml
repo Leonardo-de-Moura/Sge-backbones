@@ -2,7 +2,7 @@ databases:
   - name: sge-postgres
     databaseName: sge_ifce
     user: sge_ifce
-    plan: 0.5c-1g
+    plan: free
     postgresMajorVersion: "14"
 
 services:
@@ -11,7 +11,7 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: 0.5c-512mb
+    plan: free
     healthCheckPath: /health
     envVars:
       - key: ASPNETCORE_ENVIRONMENT
