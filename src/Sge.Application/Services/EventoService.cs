@@ -86,6 +86,9 @@ public sealed class EventoService
 
     public async Task<DashboardStatsDto> GetDashboardStatsAsync(Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)
     {
+        if (actorRole != PapelUsuario.Professor && actorRole != PapelUsuario.Administrador)
+            throw new ForbiddenException("Apenas professores e administradores podem consultar indicadores.");
+
         var eventsQuery = _db.Eventos.AsNoTracking().AsQueryable();
         if (actorRole != PapelUsuario.Administrador)
         {
@@ -123,6 +126,198 @@ public sealed class EventoService
             IssuedCertificatesCount = issuedRegIds.Count,
             PendingCertificatesCount = pendingCerts
         };
+    }
+
+    public async Task<PerformanceDashboardDto> GetPerformanceDashboardAsync(
+        Guid actorId,
+        PapelUsuario actorRole,
+        PerformanceDashboardFilterQuery filter,
+        CancellationToken ct = default)
+    {
+        if (actorRole != PapelUsuario.Professor && actorRole != PapelUsuario.Administrador)
+            throw new ForbiddenException("Apenas professores e administradores podem consultar indicadores.");
+
+        if (filter.StartDateFrom.HasValue && filter.StartDateTo.HasValue &&
+            filter.StartDateFrom.Value > filter.StartDateTo.Value)
+        {
+            throw new BusinessRuleException("A data inicial não pode ser posterior à data final.");
+        }
+
+        var eventsQuery = _db.Eventos.AsNoTracking().AsQueryable();
+        if (actorRole == PapelUsuario.Professor)
+        {
+            eventsQuery = eventsQuery.Where(e => e.OrganizadorId == actorId);
+        }
+        else if (actorRole == PapelUsuario.Administrador && filter.OrganizerId.HasValue)
+        {
+            eventsQuery = eventsQuery.Where(e => e.OrganizadorId == filter.OrganizerId.Value);
+        }
+
+        if (filter.EventId.HasValue)
+            eventsQuery = eventsQuery.Where(e => e.Id == filter.EventId.Value);
+        if (filter.StartDateFrom.HasValue)
+            eventsQuery = eventsQuery.Where(e => e.DataInicio >= filter.StartDateFrom.Value);
+        if (filter.StartDateTo.HasValue)
+            eventsQuery = eventsQuery.Where(e => e.DataInicio <= filter.StartDateTo.Value);
+        if (!string.IsNullOrWhiteSpace(filter.Category) &&
+            !string.Equals(filter.Category.Trim(), "Todos", StringComparison.OrdinalIgnoreCase))
+        {
+            var category = filter.Category.Trim().ToLowerInvariant();
+            eventsQuery = eventsQuery.Where(e => e.Categoria.ToLower() == category);
+        }
+        if (!string.IsNullOrWhiteSpace(filter.Status) &&
+            !string.Equals(filter.Status.Trim(), "Todos", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!DomainMappings.TryParseStatusEvento(filter.Status, out var status))
+                throw new BusinessRuleException("Situação de evento inválida.");
+            eventsQuery = eventsQuery.Where(e => e.Status == status);
+        }
+
+        var events = await eventsQuery
+            .OrderBy(e => e.DataInicio)
+            .Select(e => new
+            {
+                e.Id,
+                e.Titulo,
+                e.Categoria,
+                e.Status,
+                e.DataInicio,
+                e.DataFim,
+                e.Local,
+                e.TotalVagas
+            })
+            .ToListAsync(ct);
+
+        var eventIds = events.Select(e => e.Id).ToList();
+        var registrations = eventIds.Count == 0
+            ? new List<PerformanceRegistrationRow>()
+            : await _db.Inscricoes
+                .AsNoTracking()
+                .Where(i => eventIds.Contains(i.EventoId) && i.Status != StatusInscricao.Cancelado)
+                .Select(i => new PerformanceRegistrationRow
+                {
+                    EventId = i.EventoId,
+                    CreatedAt = i.CriadoEm,
+                    Status = i.Status,
+                    AttendanceStatus = i.StatusPresenca
+                })
+                .ToListAsync(ct);
+
+        var registrationsByEvent = registrations
+            .GroupBy(r => r.EventId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        var eventMetrics = events.Select(ev =>
+        {
+            registrationsByEvent.TryGetValue(ev.Id, out var eventRegistrations);
+            eventRegistrations ??= new List<PerformanceRegistrationRow>();
+            var confirmed = eventRegistrations.Where(r => r.Status == StatusInscricao.Confirmado).ToList();
+            var attendance = confirmed.Count(r => r.AttendanceStatus == StatusPresenca.Presente);
+            var attendanceRate = Percentage(attendance, confirmed.Count);
+            var occupancyRate = Percentage(confirmed.Count, ev.TotalVagas);
+
+            return new EventPerformanceDto
+            {
+                Id = ev.Id.ToString(),
+                Title = ev.Titulo,
+                Category = ev.Categoria,
+                Status = ev.Status.ToApiString(),
+                StartDate = ev.DataInicio,
+                Location = ev.Local,
+                TotalSlots = ev.TotalVagas,
+                Registrations = eventRegistrations.Count,
+                ConfirmedParticipants = confirmed.Count,
+                AttendanceCount = attendance,
+                AttendanceRate = attendanceRate,
+                OccupancyRate = occupancyRate
+            };
+        }).ToList();
+
+        var confirmedParticipants = eventMetrics.Sum(e => e.ConfirmedParticipants);
+        var attendanceCount = eventMetrics.Sum(e => e.AttendanceCount);
+        var totalCapacity = events
+            .Where(e => e.Status != StatusEvento.Cancelado)
+            .Sum(e => e.TotalVagas);
+        var now = _clock.UtcNow;
+
+        var professors = actorRole == PapelUsuario.Administrador
+            ? await _db.Usuarios.AsNoTracking()
+                .Where(u => u.Papel == PapelUsuario.Professor && u.Ativo)
+                .OrderBy(u => u.Nome)
+                .Select(u => new ProfessorFilterOptionDto { Id = u.Id.ToString(), Name = u.Nome })
+                .ToListAsync(ct)
+            : new List<ProfessorFilterOptionDto>();
+
+        return new PerformanceDashboardDto
+        {
+            TotalEvents = events.Count,
+            UpcomingEvents = events.Count(e => e.DataInicio > now && e.Status != StatusEvento.Cancelado),
+            CompletedEvents = events.Count(e => e.DataFim < now && e.Status != StatusEvento.Cancelado),
+            TotalRegistrations = registrations.Count,
+            ConfirmedParticipants = confirmedParticipants,
+            AttendanceCount = attendanceCount,
+            AttendanceRate = Percentage(attendanceCount, confirmedParticipants),
+            OccupancyRate = Percentage(confirmedParticipants, totalCapacity),
+            Events = eventMetrics,
+            RegistrationTrend = registrations
+                .GroupBy(r => new { r.CreatedAt.Year, r.CreatedAt.Month })
+                .OrderBy(group => group.Key.Year)
+                .ThenBy(group => group.Key.Month)
+                .Select(group =>
+                {
+                    var confirmed = group.Where(r => r.Status == StatusInscricao.Confirmado).ToList();
+                    return new RegistrationTrendDto
+                    {
+                        Period = $"{group.Key.Year:D4}-{group.Key.Month:D2}",
+                        Registrations = group.Count(),
+                        ConfirmedParticipants = confirmed.Count,
+                        AttendanceCount = confirmed.Count(r => r.AttendanceStatus == StatusPresenca.Presente)
+                    };
+                })
+                .ToList(),
+            Categories = eventMetrics
+                .GroupBy(e => e.Category)
+                .OrderByDescending(group => group.Count())
+                .Select(group => new PerformanceDimensionDto { Name = group.Key, Count = group.Count() })
+                .ToList(),
+            Locations = eventMetrics
+                .GroupBy(e => string.IsNullOrWhiteSpace(e.Location) ? "Não informado" : e.Location.Trim())
+                .OrderByDescending(group => group.Count())
+                .Select(group => new PerformanceDimensionDto { Name = group.Key, Count = group.Count() })
+                .ToList(),
+            Professors = professors
+        };
+    }
+
+    public async Task<IReadOnlyList<EventDto>> GetManagedEventsAsync(
+        Guid actorId,
+        PapelUsuario actorRole,
+        CancellationToken ct = default)
+    {
+        if (actorRole != PapelUsuario.Professor && actorRole != PapelUsuario.Administrador)
+            throw new ForbiddenException("Apenas professores e administradores podem consultar eventos gerenciados.");
+
+        var eventsQuery = _db.Eventos
+            .AsNoTracking()
+            .Include(e => e.Organizador)
+            .Include(e => e.Atividades.OrderBy(a => a.Ordem))
+            .AsQueryable();
+
+        if (actorRole == PapelUsuario.Professor)
+            eventsQuery = eventsQuery.Where(e => e.OrganizadorId == actorId);
+
+        var events = await eventsQuery.OrderBy(e => e.DataInicio).ToListAsync(ct);
+        return events.Select(MapEventDto).ToList();
+    }
+
+    private static decimal Percentage(int numerator, int denominator)
+        => denominator > 0 ? Math.Round(numerator * 100m / denominator, 1) : 0m;
+
+    private sealed class PerformanceRegistrationRow
+    {
+        public Guid EventId { get; init; }
+        public DateTimeOffset CreatedAt { get; init; }
+        public StatusInscricao Status { get; init; }
+        public StatusPresenca AttendanceStatus { get; init; }
     }
 
     public async Task<EventDto> CreateAsync(Guid organizerId, CreateEventRequestDto dto, CancellationToken ct = default)

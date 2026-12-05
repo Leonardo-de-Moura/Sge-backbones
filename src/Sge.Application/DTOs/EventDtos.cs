@@ -91,3 +91,66 @@ public sealed class DashboardStatsDto
     public int IssuedCertificatesCount { get; init; }
     public int PendingCertificatesCount { get; init; }
 }
+
+public sealed class PerformanceDashboardFilterQuery
+{
+    public DateTimeOffset? StartDateFrom { get; set; }
+    public DateTimeOffset? StartDateTo { get; set; }
+    public string? Category { get; set; }
+    public string? Status { get; set; }
+    public Guid? EventId { get; set; }
+    public Guid? OrganizerId { get; set; }
+}
+
+public sealed class PerformanceDashboardDto
+{
+    public int TotalEvents { get; init; }
+    public int UpcomingEvents { get; init; }
+    public int CompletedEvents { get; init; }
+    public int TotalRegistrations { get; init; }
+    public int ConfirmedParticipants { get; init; }
+    public int AttendanceCount { get; init; }
+    public decimal AttendanceRate { get; init; }
+    public decimal OccupancyRate { get; init; }
+    public IReadOnlyList<EventPerformanceDto> Events { get; init; } = Array.Empty<EventPerformanceDto>();
+    public IReadOnlyList<RegistrationTrendDto> RegistrationTrend { get; init; } = Array.Empty<RegistrationTrendDto>();
+    public IReadOnlyList<PerformanceDimensionDto> Categories { get; init; } = Array.Empty<PerformanceDimensionDto>();
+    public IReadOnlyList<PerformanceDimensionDto> Locations { get; init; } = Array.Empty<PerformanceDimensionDto>();
+    public IReadOnlyList<ProfessorFilterOptionDto> Professors { get; init; } = Array.Empty<ProfessorFilterOptionDto>();
+}
+
+public sealed class EventPerformanceDto
+{
+    public string Id { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Category { get; init; } = string.Empty;
+    public string Status { get; init; } = string.Empty;
+    public DateTimeOffset StartDate { get; init; }
+    public string Location { get; init; } = string.Empty;
+    public int TotalSlots { get; init; }
+    public int Registrations { get; init; }
+    public int ConfirmedParticipants { get; init; }
+    public int AttendanceCount { get; init; }
+    public decimal AttendanceRate { get; init; }
+    public decimal OccupancyRate { get; init; }
+}
+
+public sealed class RegistrationTrendDto
+{
+    public string Period { get; init; } = string.Empty;
+    public int Registrations { get; init; }
+    public int ConfirmedParticipants { get; init; }
+    public int AttendanceCount { get; init; }
+}
+
+public sealed class PerformanceDimensionDto
+{
+    public string Name { get; init; } = string.Empty;
+    public int Count { get; init; }
+}
+
+public sealed class ProfessorFilterOptionDto
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+}

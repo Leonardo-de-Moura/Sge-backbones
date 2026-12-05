@@ -96,6 +96,107 @@ public sealed class DomainServicesTests
     }
 
     [Fact]
+    public async Task PerformanceDashboard_ShouldIsolateTeachersAndAllowAdminFilter()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var teacher1 = MakeUser("Prof Um", "prof1@ifce.edu.br", PapelUsuario.Professor);
+        var teacher2 = MakeUser("Prof Dois", "prof2@ifce.edu.br", PapelUsuario.Professor);
+        var admin = MakeUser("Admin", "admin@ifce.edu.br", PapelUsuario.Administrador);
+        var student1 = MakeUser("Aluno Um", "aluno1@aluno.ifce.edu.br", PapelUsuario.Aluno);
+        var student2 = MakeUser("Aluno Dois", "aluno2@aluno.ifce.edu.br", PapelUsuario.Aluno);
+        db.Usuarios.AddRange(teacher1, teacher2, admin, student1, student2);
+
+        var event1 = await CreatePerformanceEventAsync(db, clock, teacher1.Id, "Workshop Professor Um", "Workshop");
+        var event2 = await CreatePerformanceEventAsync(db, clock, teacher2.Id, "Seminário Professor Dois", "Seminário");
+
+        db.Inscricoes.AddRange(
+            new Inscricao
+            {
+                Id = Guid.NewGuid(), UsuarioId = student1.Id, EventoId = event1.Id,
+                Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Presente,
+                CodigoTicket = "IFCE-PERF-1", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow
+            },
+            new Inscricao
+            {
+                Id = Guid.NewGuid(), UsuarioId = student2.Id, EventoId = event2.Id,
+                Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Pendente,
+                CodigoTicket = "IFCE-PERF-2", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow
+            });
+        await db.SaveChangesAsync();
+
+        var service = new EventoService(db, clock);
+
+        var teacher1View = await service.GetPerformanceDashboardAsync(
+            teacher1.Id,
+            PapelUsuario.Professor,
+            new PerformanceDashboardFilterQuery { OrganizerId = teacher2.Id });
+        teacher1View.TotalEvents.Should().Be(1);
+        teacher1View.Events.Should().ContainSingle();
+        teacher1View.Events.Single().Id.Should().Be(event1.Id.ToString());
+        teacher1View.AttendanceCount.Should().Be(1);
+
+        var teacher2View = await service.GetPerformanceDashboardAsync(
+            teacher2.Id,
+            PapelUsuario.Professor,
+            new PerformanceDashboardFilterQuery());
+        teacher2View.TotalEvents.Should().Be(1);
+        teacher2View.Events.Single().Id.Should().Be(event2.Id.ToString());
+        teacher2View.AttendanceCount.Should().Be(0);
+
+        var adminAll = await service.GetPerformanceDashboardAsync(
+            admin.Id,
+            PapelUsuario.Administrador,
+            new PerformanceDashboardFilterQuery());
+        adminAll.TotalEvents.Should().Be(2);
+
+        var adminFiltered = await service.GetPerformanceDashboardAsync(
+            admin.Id,
+            PapelUsuario.Administrador,
+            new PerformanceDashboardFilterQuery { OrganizerId = teacher2.Id });
+        adminFiltered.TotalEvents.Should().Be(1);
+        adminFiltered.Events.Single().Id.Should().Be(event2.Id.ToString());
+
+        Func<Task> studentAccess = () => service.GetPerformanceDashboardAsync(
+            student1.Id,
+            PapelUsuario.Aluno,
+            new PerformanceDashboardFilterQuery());
+        await studentAccess.Should().ThrowAsync<ForbiddenException>();
+    }
+
+    private static async Task<Evento> CreatePerformanceEventAsync(
+        SgeDbContext db,
+        FixedClock clock,
+        Guid organizerId,
+        string title,
+        string category)
+    {
+        var evento = new Evento
+        {
+            Id = Guid.NewGuid(),
+            OrganizadorId = organizerId,
+            Titulo = title,
+            Descricao = $"Descrição de {title}",
+            Categoria = category,
+            Modalidade = ModalidadeEvento.Presencial,
+            DataInicio = clock.UtcNow.AddDays(5),
+            DataFim = clock.UtcNow.AddDays(5).AddHours(4),
+            RotuloDiaMes = "10 JUL",
+            CargaHoraria = "4 horas",
+            CargaHorariaHoras = 4,
+            Local = "Campus Cedro",
+            TotalVagas = 30,
+            VagasOcupadas = 0,
+            Status = StatusEvento.Aberto,
+            CriadoEm = clock.UtcNow,
+            AtualizadoEm = clock.UtcNow
+        };
+        db.Eventos.Add(evento);
+        await db.SaveChangesAsync();
+        return evento;
+    }
+
+    [Fact]
     public async Task InscricaoService_RegisterAsync_ShouldEnforceCapacityAndAllowReenrollAfterCancel()
     {
         await using var db = CreateDb();

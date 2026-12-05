@@ -48,6 +48,25 @@ public sealed class EventsController : ApiControllerBase
     }
 
     [Authorize(Policy = "ProfessorOrAbove")]
+    [HttpGet("dashboard/performance")]
+    public async Task<ActionResult<ApiResponse<PerformanceDashboardDto>>> GetPerformanceDashboard(
+        [FromQuery] PerformanceDashboardFilterQuery filter,
+        CancellationToken ct)
+    {
+        var dashboard = await _eventoService.GetPerformanceDashboardAsync(
+            CurrentUserId, CurrentUserRole, filter, ct);
+        return OkEnvelope(dashboard);
+    }
+
+    [Authorize(Policy = "ProfessorOrAbove")]
+    [HttpGet("managed")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<EventDto>>>> GetManagedEvents(CancellationToken ct)
+    {
+        var events = await _eventoService.GetManagedEventsAsync(CurrentUserId, CurrentUserRole, ct);
+        return OkEnvelope(events);
+    }
+
+    [Authorize(Policy = "ProfessorOrAbove")]
     [HttpPost]
     public async Task<ActionResult<ApiResponse<EventDto>>> Create(
         [FromBody] CreateEventRequestDto dto,
