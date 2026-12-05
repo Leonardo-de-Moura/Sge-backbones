@@ -299,4 +299,41 @@ public sealed class AuthServiceTests
         }, new RequestMetadata());
         newSession.Token.Should().NotBeNullOrWhiteSpace();
     }
+
+    [Fact]
+    public async Task ResetPasswordAsync_ShouldConfirmEmailAndInvalidatePendingConfirmationToken()
+    {
+        var (sut, db, _, _, tokens) = CreateSut();
+
+        await sut.RegisterStudentAsync(new RegisterStudentRequestDto
+        {
+            Name = "Aluno Não Confirmado",
+            Email = "unconfirmed-reset@aluno.ifce.edu.br",
+            Matricula = "20261001006",
+            Password = "OldPassword@2026!",
+            ConfirmPassword = "OldPassword@2026!"
+        });
+        await sut.ForgotPasswordAsync("unconfirmed-reset@aluno.ifce.edu.br");
+
+        await sut.ResetPasswordAsync(new ResetPasswordRequestDto
+        {
+            Token = tokens[1],
+            NewPassword = "NewPassword@2026!",
+            ConfirmPassword = "NewPassword@2026!"
+        });
+
+        var user = await db.Usuarios.SingleAsync();
+        user.EmailConfirmado.Should().BeTrue();
+
+        var confirmationToken = await db.TokensEmail
+            .SingleAsync(t => t.Tipo == TipoTokenEmail.ConfirmacaoEmail);
+        confirmationToken.UsadoEm.Should().NotBeNull();
+
+        var session = await sut.LoginAsync(new LoginRequestDto
+        {
+            Email = "unconfirmed-reset@aluno.ifce.edu.br",
+            Password = "NewPassword@2026!"
+        }, new RequestMetadata());
+        session.Token.Should().NotBeNullOrWhiteSpace();
+    }
 }

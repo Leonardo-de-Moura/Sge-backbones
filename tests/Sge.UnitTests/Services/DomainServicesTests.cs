@@ -213,6 +213,10 @@ public sealed class DomainServicesTests
         var cert = await db.Certificados.SingleAsync();
         var (pdfBytes, _) = await certService.DownloadPdfAsync(cert.Id, student.Id, PapelUsuario.Aluno);
         System.Text.Encoding.ASCII.GetString(pdfBytes.Take(8).ToArray()).Should().StartWith("%PDF-1.4");
+        var pdfText = System.Text.Encoding.ASCII.GetString(pdfBytes);
+        pdfText.Should().Contain("/MediaBox [0 0 842 595]");
+        pdfText.Should().Contain("(CERTIFICADO) Tj");
+        pdfText.Should().Contain($"(CODIGO DE VALIDACAO: {code}) Tj");
 
         // Admin revokes certificate
         var emailMock = new Mock<IEmailService>();

@@ -369,9 +369,19 @@ public sealed class AuthService
 
         token.UsadoEm = now;
         token.Usuario.SenhaHash = _passwordHasher.Hash(dto.NewPassword);
+        token.Usuario.EmailConfirmado = true;
         token.Usuario.TentativasFalhas = 0;
         token.Usuario.BloqueadoAte = null;
         token.Usuario.AtualizadoEm = now;
+
+        var pendingConfirmationTokens = await _db.TokensEmail
+            .Where(t => t.UsuarioId == token.UsuarioId &&
+                        t.Tipo == TipoTokenEmail.ConfirmacaoEmail &&
+                        t.UsadoEm == null)
+            .ToListAsync(ct);
+
+        foreach (var confirmationToken in pendingConfirmationTokens)
+            confirmationToken.UsadoEm = now;
 
         var activeRefreshTokens = await _db.RefreshTokens
             .Where(r => r.UsuarioId == token.UsuarioId && r.RevogadoEm == null)
