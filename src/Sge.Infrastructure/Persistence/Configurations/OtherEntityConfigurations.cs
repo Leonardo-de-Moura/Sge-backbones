@@ -15,9 +15,14 @@ public sealed class AtividadeEventoConfiguration : IEntityTypeConfiguration<Ativ
         builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
         builder.Property(x => x.EventoId).HasColumnName("evento_id").IsRequired();
         builder.Property(x => x.Titulo).HasColumnName("titulo").HasMaxLength(200).IsRequired();
+        builder.Property(x => x.Descricao).HasColumnName("descricao");
+        builder.Property(x => x.Tipo).HasColumnName("tipo").HasMaxLength(60);
         builder.Property(x => x.Horario).HasColumnName("horario").HasMaxLength(60).IsRequired();
+        builder.Property(x => x.DataInicio).HasColumnName("data_inicio");
+        builder.Property(x => x.DataFim).HasColumnName("data_fim");
         builder.Property(x => x.Palestrante).HasColumnName("palestrante").HasMaxLength(150);
         builder.Property(x => x.Local).HasColumnName("local").HasMaxLength(150);
+        builder.Property(x => x.VagasDisponiveis).HasColumnName("vagas_disponiveis");
         builder.Property(x => x.Ordem).HasColumnName("ordem").HasDefaultValue(1).IsRequired();
 
         builder.HasOne(x => x.Evento)

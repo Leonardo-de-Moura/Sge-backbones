@@ -1,3 +1,4 @@
+using System.Text;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -9,6 +10,7 @@ using Sge.Domain.Entities;
 using Sge.Domain.Enums;
 using Sge.Domain.Exceptions;
 using Sge.Infrastructure.Pdf;
+using Sge.Infrastructure.Reports;
 using Sge.Infrastructure.Persistence;
 using Sge.Infrastructure.Security;
 using Xunit;
@@ -330,6 +332,120 @@ public sealed class DomainServicesTests
 
         Func<Task> downloadRevoked = () => certService.DownloadPdfAsync(cert.Id, student.Id, PapelUsuario.Aluno);
         await downloadRevoked.Should().ThrowAsync<ConflictException>();
+    }
+
+    [Fact]
+    public async Task EventoService_ShouldValidateAndPersistActivityDetails()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var teacher = MakeUser("Prof Atividades", "atividades@ifce.edu.br", PapelUsuario.Professor);
+        db.Usuarios.Add(teacher);
+        await db.SaveChangesAsync();
+
+        var service = new EventoService(db, clock);
+        var start = clock.UtcNow.AddDays(5);
+
+        Func<Task> invalid = () => service.CreateAsync(teacher.Id, new CreateEventRequestDto
+        {
+            Title = "Evento com programação",
+            Description = "Evento com atividades detalhadas.",
+            Category = "Workshop",
+            Modality = "Presencial",
+            StartDate = start,
+            EndDate = start.AddHours(8),
+            Workload = "8 horas",
+            Location = "Campus Cedro",
+            TotalSlots = 50,
+            Activities = new List<CreateActivityDto>
+            {
+                new()
+                {
+                    Title = "Oficina",
+                    Type = "Oficina",
+                    StartDate = start.AddHours(4),
+                    EndDate = start.AddHours(3),
+                    AvailableSlots = 20
+                }
+            }
+        });
+        await invalid.Should().ThrowAsync<BusinessRuleException>();
+
+        var created = await service.CreateAsync(teacher.Id, new CreateEventRequestDto
+        {
+            Title = "Evento com programação válida",
+            Description = "Evento com atividades detalhadas válidas.",
+            Category = "Workshop",
+            Modality = "Presencial",
+            StartDate = start,
+            EndDate = start.AddHours(8),
+            Workload = "8 horas",
+            Location = "Campus Cedro",
+            TotalSlots = 50,
+            Activities = new List<CreateActivityDto>
+            {
+                new()
+                {
+                    Title = "Palestra de abertura",
+                    Description = "Apresentação institucional.",
+                    Type = "Palestra",
+                    StartDate = start.AddHours(1),
+                    EndDate = start.AddHours(2),
+                    Speaker = "Prof. Ricardo",
+                    Location = "Auditório",
+                    AvailableSlots = 40,
+                    Order = 1
+                }
+            }
+        });
+
+        var stored = await db.Eventos.Include(e => e.Atividades).SingleAsync(e => e.Id == Guid.Parse(created.Id));
+        var activity = stored.Atividades.Single();
+        activity.Titulo.Should().Be("Palestra de abertura");
+        activity.Tipo.Should().Be("Palestra");
+        activity.VagasDisponiveis.Should().Be(40);
+        activity.DataFim.Should().Be(start.AddHours(2).ToUniversalTime());
+    }
+
+    [Fact]
+    public void PerformanceReportExporter_ShouldGenerateCsvAndXlsx()
+    {
+        var dashboard = new PerformanceDashboardDto
+        {
+            TotalEvents = 1,
+            UpcomingEvents = 1,
+            TotalRegistrations = 2,
+            ConfirmedParticipants = 2,
+            AttendanceCount = 1,
+            AttendanceRate = 50m,
+            OccupancyRate = 40m,
+            Events = new List<EventPerformanceDto>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Title = "Semana de Tecnologia",
+                    Category = "Congresso",
+                    Status = "Aberto",
+                    StartDate = new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero),
+                    Location = "Campus Cedro",
+                    TotalSlots = 50,
+                    Registrations = 2,
+                    ConfirmedParticipants = 2,
+                    AttendanceCount = 1,
+                    AttendanceRate = 50m,
+                    OccupancyRate = 4m
+                }
+            }
+        };
+
+        var exporter = new PerformanceReportExporter();
+        var csv = exporter.GenerateCsv(dashboard);
+        var xlsx = exporter.GenerateXlsx(dashboard, "indicadores_institucionais_2026");
+
+        Encoding.UTF8.GetString(csv).Should().Contain("Semana de Tecnologia");
+        csv.Take(3).Should().Equal(0xEF, 0xBB, 0xBF);
+        xlsx.Take(4).Should().Equal(0x50, 0x4B, 0x03, 0x04);
     }
 
     [Fact]

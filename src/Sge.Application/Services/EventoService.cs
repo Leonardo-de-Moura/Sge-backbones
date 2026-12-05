@@ -334,6 +334,9 @@ public sealed class EventoService
         if (end < start)
             throw new BusinessRuleException("A data de término não pode ser anterior ao início.");
 
+        if (dto.Activities is { Count: > 0 })
+            ValidateAndNormalizeActivities(dto.Activities, start, end);
+
         var now = _clock.UtcNow;
         var entity = new Evento
         {
@@ -369,10 +372,17 @@ public sealed class EventoService
                     Id = Guid.NewGuid(),
                     EventoId = entity.Id,
                     Titulo = act.Title.Trim(),
-                    Horario = act.Time.Trim(),
+                    Descricao = string.IsNullOrWhiteSpace(act.Description) ? null : act.Description.Trim(),
+                    Tipo = string.IsNullOrWhiteSpace(act.Type) ? null : act.Type.Trim(),
+                    Horario = string.IsNullOrWhiteSpace(act.Time)
+                        ? FormatActivityTime(act.StartDate, act.EndDate)
+                        : act.Time.Trim(),
+                    DataInicio = act.StartDate?.ToUniversalTime(),
+                    DataFim = act.EndDate?.ToUniversalTime(),
                     Palestrante = act.Speaker?.Trim(),
                     Local = act.Location?.Trim(),
-                    Ordem = order++
+                    VagasDisponiveis = act.AvailableSlots,
+                    Ordem = act.Order > 0 ? act.Order : order++
                 });
             }
         }
@@ -442,6 +452,33 @@ public sealed class EventoService
         }
 
         if (dto.ImageUrl is not null) ev.ImagemUrl = string.IsNullOrWhiteSpace(dto.ImageUrl) ? null : dto.ImageUrl.Trim();
+
+        if (dto.Activities is not null)
+        {
+            ValidateAndNormalizeActivities(dto.Activities, ev.DataInicio, ev.DataFim);
+            ev.Atividades.Clear();
+            foreach (var act in dto.Activities.OrderBy(a => a.Order).ThenBy(a => a.StartDate))
+            {
+                ev.Atividades.Add(new AtividadeEvento
+                {
+                    Id = Guid.TryParse(act.Id, out var existingId) ? existingId : Guid.NewGuid(),
+                    EventoId = ev.Id,
+                    Titulo = act.Title.Trim(),
+                    Descricao = string.IsNullOrWhiteSpace(act.Description) ? null : act.Description.Trim(),
+                    Tipo = string.IsNullOrWhiteSpace(act.Type) ? null : act.Type.Trim(),
+                    Horario = string.IsNullOrWhiteSpace(act.Time)
+                        ? FormatActivityTime(act.StartDate, act.EndDate)
+                        : act.Time.Trim(),
+                    DataInicio = act.StartDate?.ToUniversalTime(),
+                    DataFim = act.EndDate?.ToUniversalTime(),
+                    Palestrante = act.Speaker?.Trim(),
+                    Local = act.Location?.Trim(),
+                    VagasDisponiveis = act.AvailableSlots,
+                    Ordem = act.Order
+                });
+            }
+        }
+
         ev.AtualizadoEm = _clock.UtcNow;
 
         await _db.SaveChangesAsync(ct);
@@ -472,6 +509,54 @@ public sealed class EventoService
         if (actorRole == PapelUsuario.Administrador) return;
         if (ev.OrganizadorId != actorId)
             throw new ForbiddenException("Apenas o professor organizador do evento ou um administrador pode gerenciar este recurso.");
+    }
+
+    private static void ValidateAndNormalizeActivities(
+        IReadOnlyList<CreateActivityDto> activities,
+        DateTimeOffset eventStart,
+        DateTimeOffset eventEnd)
+    {
+        var seenIds = new HashSet<Guid>();
+        for (var i = 0; i < activities.Count; i++)
+        {
+            var activity = activities[i];
+            if (string.IsNullOrWhiteSpace(activity.Title))
+                throw new BusinessRuleException("Toda atividade deve possuir título.");
+            if (activity.AvailableSlots is < 1)
+                throw new BusinessRuleException("As vagas da atividade devem ser pelo menos 1.");
+
+            if (!string.IsNullOrWhiteSpace(activity.Id) &&
+                Guid.TryParse(activity.Id, out var activityId) &&
+                !seenIds.Add(activityId))
+                throw new BusinessRuleException("A lista contém uma atividade duplicada.");
+
+            if (activity.StartDate.HasValue)
+            {
+                var start = activity.StartDate.Value.ToUniversalTime();
+                if (start < eventStart || start > eventEnd)
+                    throw new BusinessRuleException("A data da atividade deve estar dentro do período do evento.");
+                if (activity.EndDate.HasValue)
+                {
+                    var end = activity.EndDate.Value.ToUniversalTime();
+                    if (end < start)
+                        throw new BusinessRuleException("O término da atividade não pode ser anterior ao início.");
+                    if (end > eventEnd)
+                        throw new BusinessRuleException("A atividade não pode terminar depois do evento.");
+                }
+            }
+
+            if (activity.Order < 1)
+                activity.Order = i + 1;
+        }
+    }
+
+    private static string FormatActivityTime(DateTimeOffset? start, DateTimeOffset? end)
+    {
+        if (!start.HasValue) return "Horário a definir";
+        var startText = start.Value.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+        if (!end.HasValue) return startText;
+        var endText = end.Value.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+        return $"{startText} - {endText}";
     }
 
     private static int ExtractHours(string? workload)
@@ -510,8 +595,14 @@ public sealed class EventoService
                 Id = a.Id.ToString(),
                 Title = a.Titulo,
                 Time = a.Horario,
+                Description = a.Descricao,
+                Type = a.Tipo,
+                StartDate = a.DataInicio,
+                EndDate = a.DataFim,
                 Speaker = a.Palestrante,
-                Location = a.Local
+                Location = a.Local,
+                AvailableSlots = a.VagasDisponiveis,
+                Order = a.Ordem
             })
             .ToList()
     };

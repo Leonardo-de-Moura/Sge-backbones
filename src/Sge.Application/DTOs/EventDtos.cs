@@ -4,17 +4,30 @@ public sealed class ActivityDto
 {
     public string Id { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
+    public string? Description { get; init; }
+    public string? Type { get; init; }
     public string Time { get; init; } = string.Empty;
+    public DateTimeOffset? StartDate { get; init; }
+    public DateTimeOffset? EndDate { get; init; }
     public string? Speaker { get; init; }
     public string? Location { get; init; }
+    public int? AvailableSlots { get; init; }
+    public int Order { get; init; } = 1;
 }
 
 public sealed class CreateActivityDto
 {
+    public string Id { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public string? Type { get; set; }
     public string Time { get; set; } = string.Empty;
+    public DateTimeOffset? StartDate { get; set; }
+    public DateTimeOffset? EndDate { get; set; }
     public string? Speaker { get; set; }
     public string? Location { get; set; }
+    public int? AvailableSlots { get; set; }
+    public int Order { get; set; } = 1;
 }
 
 public sealed class EventDto
@@ -69,6 +82,7 @@ public sealed class UpdateEventRequestDto
     public string? DayMonth { get; set; }
     public string? Status { get; set; }
     public string? ImageUrl { get; set; }
+    public List<CreateActivityDto>? Activities { get; set; }
 }
 
 public sealed class EventFilterQuery

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Sge.Application.Common;
+using Sge.Application.DTOs;
 using Sge.Domain.Entities;
 using Sge.Domain.Enums;
 
@@ -45,6 +46,12 @@ public interface IEmailService
 public interface ICertificatePdfGenerator
 {
     byte[] Generate(string participantName, string eventTitle, string workload, string issueDate, string validationCode);
+}
+
+public interface IPerformanceReportExporter
+{
+    byte[] GenerateXlsx(PerformanceDashboardDto dashboard, string title);
+    byte[] GenerateCsv(PerformanceDashboardDto dashboard);
 }
 
 public interface IDateTimeProvider

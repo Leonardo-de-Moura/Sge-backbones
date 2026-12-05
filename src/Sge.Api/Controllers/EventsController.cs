@@ -1,8 +1,11 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Sge.Application.Abstractions;
 using Sge.Application.Common;
 using Sge.Application.DTOs;
 using Sge.Application.Services;
+using Sge.Domain.Enums;
+using Sge.Domain.Exceptions;
 
 namespace Sge.Api.Controllers;
 
@@ -11,11 +14,16 @@ public sealed class EventsController : ApiControllerBase
 {
     private readonly EventoService _eventoService;
     private readonly PresencaService _presencaService;
+    private readonly IPerformanceReportExporter _reportExporter;
 
-    public EventsController(EventoService eventoService, PresencaService presencaService)
+    public EventsController(
+        EventoService eventoService,
+        PresencaService presencaService,
+        IPerformanceReportExporter reportExporter)
     {
         _eventoService = eventoService;
         _presencaService = presencaService;
+        _reportExporter = reportExporter;
     }
 
     [AllowAnonymous]
@@ -56,6 +64,35 @@ public sealed class EventsController : ApiControllerBase
         var dashboard = await _eventoService.GetPerformanceDashboardAsync(
             CurrentUserId, CurrentUserRole, filter, ct);
         return OkEnvelope(dashboard);
+    }
+
+    [Authorize(Policy = "ProfessorOrAbove")]
+    [HttpGet("dashboard/export")]
+    public async Task<IActionResult> ExportPerformance(
+        [FromQuery] PerformanceDashboardFilterQuery filter,
+        [FromQuery] string format = "xlsx",
+        CancellationToken ct = default)
+    {
+        var dashboard = await _eventoService.GetPerformanceDashboardAsync(
+            CurrentUserId, CurrentUserRole, filter, ct);
+
+        var normalizedFormat = format.Trim().ToLowerInvariant();
+        if (normalizedFormat is not ("xlsx" or "csv"))
+            throw new BusinessRuleException("Formato de exportação inválido. Use xlsx ou csv.");
+
+        var year = filter.StartDateFrom?.Year.ToString() ?? DateTime.UtcNow.Year.ToString();
+        var baseName = CurrentUserRole == PapelUsuario.Administrador
+            ? $"indicadores_institucionais_{year}"
+            : $"desempenho_professor_{year}";
+
+        if (normalizedFormat == "csv")
+        {
+            var csv = _reportExporter.GenerateCsv(dashboard);
+            return File(csv, "text/csv; charset=utf-8", $"{baseName}.csv");
+        }
+
+        var xlsx = _reportExporter.GenerateXlsx(dashboard, baseName);
+        return File(xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"{baseName}.xlsx");
     }
 
     [Authorize(Policy = "ProfessorOrAbove")]

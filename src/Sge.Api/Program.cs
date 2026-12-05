@@ -21,6 +21,7 @@ using Sge.Infrastructure.Email;
 using Sge.Infrastructure.Pdf;
 using Sge.Infrastructure.Persistence;
 using Sge.Infrastructure.Persistence.Seed;
+using Sge.Infrastructure.Reports;
 using Sge.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -90,6 +91,7 @@ builder.Services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
 builder.Services.AddSingleton<IPasswordHasher, BcryptPasswordHasher>();
 builder.Services.AddSingleton<ITokenService, TokenService>();
 builder.Services.AddSingleton<ICertificatePdfGenerator, CertificatePdfGenerator>();
+builder.Services.AddSingleton<IPerformanceReportExporter, PerformanceReportExporter>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<DatabaseSeeder>();
 
