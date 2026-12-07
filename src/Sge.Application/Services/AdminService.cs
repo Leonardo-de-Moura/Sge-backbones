@@ -35,7 +35,12 @@ public sealed class AdminService
     {
         var users = await _db.Usuarios.AsNoTracking().ToListAsync(ct);
         var events = await _db.Eventos.AsNoTracking().ToListAsync(ct);
-        var activeRegsCount = await _db.Inscricoes.AsNoTracking().CountAsync(i => i.Status != StatusInscricao.Cancelado, ct);
+        var registrations = await _db.Inscricoes.AsNoTracking()
+            .Where(InscricaoRules.AtivaPredicate)
+            .Select(i => new { i.Status, i.EventoId })
+            .ToListAsync(ct);
+        var operationalEventIds = events.Where(e => e.Status != StatusEvento.Cancelado).Select(e => e.Id).ToHashSet();
+        var occupiedSlots = registrations.Count(r => InscricaoRules.ConsomeVaga(r.Status) && operationalEventIds.Contains(r.EventoId));
         var certs = await _db.Certificados.AsNoTracking().ToListAsync(ct);
 
         return new AdminMetricsDto
@@ -51,10 +56,44 @@ public sealed class AdminService
             InactiveUsers = users.Count(u => !u.Ativo),
             TotalEvents = events.Count,
             ActiveEvents = events.Count(e => e.Status == StatusEvento.Aberto),
-            TotalRegistrations = activeRegsCount,
+            TotalRegistrations = registrations.Count,
+            ConfirmedParticipants = registrations.Count(r => InscricaoRules.ConsomeVaga(r.Status)),
+            PendingRegistrations = registrations.Count(r => r.Status == StatusInscricao.Pendente),
+            OccupiedSlots = occupiedSlots,
             IssuedCertificates = certs.Count(c => c.Status == StatusCertificado.Valido),
             RevokedCertificates = certs.Count(c => c.Status == StatusCertificado.Revogado)
         };
+    }
+
+    public async Task<IReadOnlyList<EventCapacityDiscrepancyDto>> GetCapacityDiscrepanciesAsync(CancellationToken ct = default)
+    {
+        var rows = await _db.Eventos
+            .AsNoTracking()
+            .Select(ev => new
+            {
+                ev.Id,
+                ev.Titulo,
+                ev.Status,
+                ev.TotalVagas,
+                ev.VagasOcupadas,
+                Calculated = _db.Inscricoes
+                    .Where(InscricaoRules.ConsomeVagaPredicate)
+                    .Count(i => i.EventoId == ev.Id)
+            })
+            .Where(row => row.VagasOcupadas != row.Calculated)
+            .OrderBy(row => row.Titulo)
+            .ToListAsync(ct);
+
+        return rows.Select(row => new EventCapacityDiscrepancyDto
+        {
+            EventId = row.Id.ToString(),
+            EventTitle = row.Titulo,
+            EventStatus = row.Status.ToApiString(),
+            TotalSlots = row.TotalVagas,
+            StoredOccupiedSlots = row.VagasOcupadas,
+            CalculatedOccupiedSlots = row.Calculated,
+            Difference = row.VagasOcupadas - row.Calculated
+        }).ToList();
     }
 
     public async Task<PaginatedResult<AdminUserSummaryDto>> GetUsersAsync(AdminUsersFilterQuery filter, CancellationToken ct = default)
@@ -275,7 +314,8 @@ public sealed class AdminService
         }
 
         var list = await q.OrderByDescending(e => e.CriadoEm).ToListAsync(ct);
-        return list.Select(EventoService.MapEventDto).ToList();
+        var occupiedByEvent = await GetOccupiedSlotsByEventAsync(list.Select(e => e.Id).ToList(), ct);
+        return list.Select(ev => EventoService.MapEventDto(ev, occupiedByEvent.GetValueOrDefault(ev.Id))).ToList();
     }
 
     public async Task<EventDto> UpdateEventAsync(Guid adminId, Guid eventId, UpdateEventRequestDto dto, EventoService eventoService, CancellationToken ct = default)
@@ -305,7 +345,11 @@ public sealed class AdminService
         await _audit.LogAsync(admin, "CANCELAR_EVENTO", "Evento", ev.Id.ToString(), ev.Titulo, new { reason = ev.MotivoCancelamento }, ct);
         await _db.SaveChangesAsync(ct);
 
-        return EventoService.MapEventDto(ev);
+        var occupied = await _db.Inscricoes
+            .AsNoTracking()
+            .Where(InscricaoRules.ConsomeVagaPredicate)
+            .CountAsync(i => i.EventoId == ev.Id, ct);
+        return EventoService.MapEventDto(ev, occupied);
     }
 
     public async Task DeleteEventAsync(Guid adminId, Guid eventId, CancellationToken ct = default)
@@ -380,31 +424,49 @@ public sealed class AdminService
 
     public async Task<AdminCertificateItemDto> ReissueCertificateAsync(Guid adminId, Guid certId, CancellationToken ct = default)
     {
-        var admin = await _db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Id == adminId, ct);
-        var cert = await _db.Certificados
-            .Include(c => c.Evento)
-            .Include(c => c.Usuario)
-            .FirstOrDefaultAsync(c => c.Id == certId, ct)
-            ?? throw new NotFoundException("Certificado não encontrado.");
+        return await _db.ExecuteAtomicAsync(async token =>
+        {
+            var admin = await _db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Id == adminId, token);
+            var cert = await _db.Certificados
+                .Include(c => c.Evento)
+                .Include(c => c.Usuario)
+                .Include(c => c.Inscricao)
+                .FirstOrDefaultAsync(c => c.Id == certId, token)
+                ?? throw new NotFoundException("Certificado não encontrado.");
 
-        var now = _clock.UtcNow;
-        cert.Status = StatusCertificado.Valido;
-        cert.CodigoValidacao = _tokenService.GenerateValidationCode();
-        cert.EmitidoEm = now;
-        cert.RevogadoEm = null;
-        cert.MotivoRevogacao = null;
-        cert.AtualizadoEm = now;
+            var reg = cert.Inscricao
+                ?? throw new ConflictException("A inscrição associada ao certificado não foi localizada.");
+            var ev = cert.Evento
+                ?? throw new ConflictException("O evento associado ao certificado não foi localizado.");
+            var now = _clock.UtcNow;
 
-        await _audit.LogAsync(
-            admin,
-            "REEMITIR_CERTIFICADO",
-            "Certificado",
-            cert.Id.ToString(),
-            $"{cert.CodigoValidacao} ({cert.Usuario?.Nome ?? "---"})",
-            ct: ct);
+            CertificateEligibility.EnsureCertificateMatchesRegistration(cert, reg);
+            CertificateEligibility.EnsureEligible(reg, ev, now);
 
-        await _db.SaveChangesAsync(ct);
-        return MapAdminCertDto(cert);
+            cert.Status = StatusCertificado.Valido;
+            cert.CodigoValidacao = _tokenService.GenerateValidationCode();
+            cert.EmitidoEm = now;
+            cert.EmitidoPorId = adminId;
+            cert.RevogadoEm = null;
+            cert.MotivoRevogacao = null;
+            cert.AtualizadoEm = now;
+
+            // Serialize reissue with cancellation and attendance changes via the same xmin row.
+            reg.AtualizadoEm = now > reg.AtualizadoEm ? now : reg.AtualizadoEm.AddTicks(1);
+            // Also serialize against cancellation of the event after eligibility is checked.
+            ev.AtualizadoEm = now > ev.AtualizadoEm ? now : ev.AtualizadoEm.AddTicks(1);
+
+            await _audit.LogAsync(
+                admin,
+                "REEMITIR_CERTIFICADO",
+                "Certificado",
+                cert.Id.ToString(),
+                $"{cert.CodigoValidacao} ({cert.Usuario?.Nome ?? "---"})",
+                ct: token);
+
+            await _db.SaveChangesAsync(token);
+            return MapAdminCertDto(cert);
+        }, ct);
     }
 
     public async Task<IReadOnlyList<AuditLogEntryDto>> GetAuditLogsAsync(int limit = 50, CancellationToken ct = default)
@@ -457,4 +519,20 @@ public sealed class AdminService
         ParticipantEmail = c.Usuario?.Email ?? string.Empty,
         Status = c.Status.ToApiString()
     };
+
+    private async Task<Dictionary<Guid, int>> GetOccupiedSlotsByEventAsync(
+        IReadOnlyCollection<Guid> eventIds,
+        CancellationToken ct)
+    {
+        if (eventIds.Count == 0)
+            return new Dictionary<Guid, int>();
+
+        return await _db.Inscricoes
+            .AsNoTracking()
+            .Where(InscricaoRules.ConsomeVagaPredicate)
+            .Where(i => eventIds.Contains(i.EventoId))
+            .GroupBy(i => i.EventoId)
+            .Select(group => new { EventId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(item => item.EventId, item => item.Count, ct);
+    }
 }

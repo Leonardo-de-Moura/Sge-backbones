@@ -24,7 +24,15 @@ public sealed class SgeDbContext : DbContext, ISgeDbContext
     {
         if (!Database.IsRelational())
         {
-            return await action(cancellationToken);
+            try
+            {
+                return await action(cancellationToken);
+            }
+            catch
+            {
+                ChangeTracker.Clear();
+                throw;
+            }
         }
 
         await using var tx = await Database.BeginTransactionAsync(cancellationToken);
@@ -37,9 +45,12 @@ public sealed class SgeDbContext : DbContext, ISgeDbContext
         catch
         {
             await tx.RollbackAsync(cancellationToken);
+            ChangeTracker.Clear();
             throw;
         }
     }
+
+    public void ClearChangeTracker() => ChangeTracker.Clear();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

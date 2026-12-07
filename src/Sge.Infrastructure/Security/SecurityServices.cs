@@ -108,7 +108,7 @@ public sealed class TokenService : ITokenService
 
     public string GenerateTicketCode()
     {
-        var hex = Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToUpperInvariant();
+        var hex = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToUpperInvariant();
         return $"IFCE-{_clock.UtcNow.Year}-{hex}";
     }
 }

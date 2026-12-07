@@ -69,7 +69,8 @@ public sealed class EventoService
         }
 
         var list = await q.ToListAsync(ct);
-        return (list.Select(MapEventDto).ToList(), total);
+        var occupiedByEvent = await GetOccupiedSlotsByEventAsync(list.Select(e => e.Id).ToList(), ct);
+        return (list.Select(ev => MapEventDto(ev, occupiedByEvent.GetValueOrDefault(ev.Id))).ToList(), total);
     }
 
     public async Task<EventDto> GetByIdAsync(Guid id, CancellationToken ct = default)
@@ -81,7 +82,8 @@ public sealed class EventoService
             .FirstOrDefaultAsync(e => e.Id == id, ct)
             ?? throw new NotFoundException("Evento não encontrado.");
 
-        return MapEventDto(ev);
+        var occupied = await GetOccupiedSlotsAsync(ev.Id, ct);
+        return MapEventDto(ev, occupied);
     }
 
     public async Task<DashboardStatsDto> GetDashboardStatsAsync(Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)
@@ -100,13 +102,25 @@ public sealed class EventoService
 
         var activeRegs = await _db.Inscricoes
             .AsNoTracking()
-            .Where(i => managedEventIds.Contains(i.EventoId) && i.Status != StatusInscricao.Cancelado)
+            .Where(InscricaoRules.AtivaPredicate)
+            .Where(i => managedEventIds.Contains(i.EventoId))
             .ToListAsync(ct);
+
+        var operationalEventIds = eventsList
+            .Where(e => e.Status != StatusEvento.Cancelado)
+            .Select(e => e.Id)
+            .ToHashSet();
+        var confirmedRegs = activeRegs.Where(i => InscricaoRules.ConsomeVaga(i.Status)).ToList();
+        var operationalConfirmedCount = confirmedRegs.Count(i => operationalEventIds.Contains(i.EventoId));
+        var pendingCount = activeRegs.Count(i => i.Status == StatusInscricao.Pendente);
 
         var today = _clock.UtcNow.UtcDateTime.Date;
         var todayCount = activeRegs.Count(i => i.CriadoEm.UtcDateTime.Date == today);
-        var presentCount = activeRegs.Count(i => i.StatusPresenca == StatusPresenca.Presente);
-        var attendancePct = activeRegs.Count > 0 ? (int)Math.Round(presentCount * 100.0 / activeRegs.Count) : 0;
+        var operationalConfirmedRegs = confirmedRegs.Where(i => operationalEventIds.Contains(i.EventoId)).ToList();
+        var presentCount = operationalConfirmedRegs.Count(i => i.StatusPresenca == StatusPresenca.Presente);
+        var attendancePct = operationalConfirmedRegs.Count > 0
+            ? (int)Math.Round(presentCount * 100.0 / operationalConfirmedRegs.Count)
+            : 0;
 
         var certs = await _db.Certificados
             .AsNoTracking()
@@ -114,13 +128,16 @@ public sealed class EventoService
             .ToListAsync(ct);
 
         var issuedRegIds = certs.Where(c => c.Status == StatusCertificado.Valido).Select(c => c.InscricaoId).ToHashSet();
-        var pendingCerts = activeRegs.Count(i => i.StatusPresenca == StatusPresenca.Presente && !issuedRegIds.Contains(i.Id));
+        var pendingCerts = confirmedRegs.Count(i => i.StatusPresenca == StatusPresenca.Presente && !issuedRegIds.Contains(i.Id));
 
         return new DashboardStatsDto
         {
             EventsUnderManagement = eventsList.Count,
             ActiveEventsCount = eventsList.Count(e => e.Status == StatusEvento.Aberto),
-            TotalEnrolledCount = eventsList.Sum(e => e.VagasOcupadas),
+            TotalEnrolledCount = activeRegs.Count,
+            OccupiedSlots = operationalConfirmedCount,
+            ConfirmedParticipants = confirmedRegs.Count,
+            PendingRegistrations = pendingCount,
             TodayNewEnrolledCount = todayCount,
             ConfirmedAttendancePercentage = attendancePct,
             IssuedCertificatesCount = issuedRegIds.Count,
@@ -193,7 +210,8 @@ public sealed class EventoService
             ? new List<PerformanceRegistrationRow>()
             : await _db.Inscricoes
                 .AsNoTracking()
-                .Where(i => eventIds.Contains(i.EventoId) && i.Status != StatusInscricao.Cancelado)
+                .Where(InscricaoRules.AtivaPredicate)
+                .Where(i => eventIds.Contains(i.EventoId))
                 .Select(i => new PerformanceRegistrationRow
                 {
                     EventId = i.EventoId,
@@ -210,7 +228,8 @@ public sealed class EventoService
         {
             registrationsByEvent.TryGetValue(ev.Id, out var eventRegistrations);
             eventRegistrations ??= new List<PerformanceRegistrationRow>();
-            var confirmed = eventRegistrations.Where(r => r.Status == StatusInscricao.Confirmado).ToList();
+            var confirmed = eventRegistrations.Where(r => InscricaoRules.ConsomeVaga(r.Status)).ToList();
+            var pending = eventRegistrations.Count(r => r.Status == StatusInscricao.Pendente);
             var attendance = confirmed.Count(r => r.AttendanceStatus == StatusPresenca.Presente);
             var attendanceRate = Percentage(attendance, confirmed.Count);
             var occupancyRate = Percentage(confirmed.Count, ev.TotalVagas);
@@ -228,12 +247,15 @@ public sealed class EventoService
                 ConfirmedParticipants = confirmed.Count,
                 AttendanceCount = attendance,
                 AttendanceRate = attendanceRate,
-                OccupancyRate = occupancyRate
+                OccupancyRate = ev.Status == StatusEvento.Cancelado ? 0m : occupancyRate,
+                PendingRegistrations = pending
             };
         }).ToList();
 
-        var confirmedParticipants = eventMetrics.Sum(e => e.ConfirmedParticipants);
-        var attendanceCount = eventMetrics.Sum(e => e.AttendanceCount);
+        var operationalMetrics = eventMetrics.Where(e => e.Status != StatusEvento.Cancelado.ToApiString()).ToList();
+        var confirmedParticipants = operationalMetrics.Sum(e => e.ConfirmedParticipants);
+        var pendingRegistrations = operationalMetrics.Sum(e => e.PendingRegistrations);
+        var attendanceCount = operationalMetrics.Sum(e => e.AttendanceCount);
         var totalCapacity = events
             .Where(e => e.Status != StatusEvento.Cancelado)
             .Sum(e => e.TotalVagas);
@@ -252,24 +274,27 @@ public sealed class EventoService
             TotalEvents = events.Count,
             UpcomingEvents = events.Count(e => e.DataInicio > now && e.Status != StatusEvento.Cancelado),
             CompletedEvents = events.Count(e => e.DataFim < now && e.Status != StatusEvento.Cancelado),
-            TotalRegistrations = registrations.Count,
+            TotalRegistrations = registrations.Count(r => events.Any(e => e.Id == r.EventId && e.Status != StatusEvento.Cancelado)),
             ConfirmedParticipants = confirmedParticipants,
+            PendingRegistrations = pendingRegistrations,
             AttendanceCount = attendanceCount,
             AttendanceRate = Percentage(attendanceCount, confirmedParticipants),
             OccupancyRate = Percentage(confirmedParticipants, totalCapacity),
             Events = eventMetrics,
             RegistrationTrend = registrations
+                .Where(r => events.Any(e => e.Id == r.EventId && e.Status != StatusEvento.Cancelado))
                 .GroupBy(r => new { r.CreatedAt.Year, r.CreatedAt.Month })
                 .OrderBy(group => group.Key.Year)
                 .ThenBy(group => group.Key.Month)
                 .Select(group =>
                 {
-                    var confirmed = group.Where(r => r.Status == StatusInscricao.Confirmado).ToList();
+                    var confirmed = group.Where(r => InscricaoRules.ConsomeVaga(r.Status)).ToList();
                     return new RegistrationTrendDto
                     {
                         Period = $"{group.Key.Year:D4}-{group.Key.Month:D2}",
                         Registrations = group.Count(),
                         ConfirmedParticipants = confirmed.Count,
+                        PendingRegistrations = group.Count(r => r.Status == StatusInscricao.Pendente),
                         AttendanceCount = confirmed.Count(r => r.AttendanceStatus == StatusPresenca.Presente)
                     };
                 })
@@ -306,7 +331,8 @@ public sealed class EventoService
             eventsQuery = eventsQuery.Where(e => e.OrganizadorId == actorId);
 
         var events = await eventsQuery.OrderBy(e => e.DataInicio).ToListAsync(ct);
-        return events.Select(MapEventDto).ToList();
+        var occupiedByEvent = await GetOccupiedSlotsByEventAsync(events.Select(e => e.Id).ToList(), ct);
+        return events.Select(ev => MapEventDto(ev, occupiedByEvent.GetValueOrDefault(ev.Id))).ToList();
     }
 
     private static decimal Percentage(int numerator, int denominator)
@@ -435,12 +461,15 @@ public sealed class EventoService
 
         if (dto.TotalSlots.HasValue)
         {
-            if (dto.TotalSlots.Value < ev.VagasOcupadas)
-                throw new ConflictException($"Não é possível reduzir as vagas para {dto.TotalSlots.Value} pois já existem {ev.VagasOcupadas} inscritos.");
+            var calculatedOccupied = await GetOccupiedSlotsAsync(ev.Id, ct);
+            if (calculatedOccupied != ev.VagasOcupadas)
+                throw new ConflictException("O contador de vagas diverge das inscrições confirmadas. Consulte a auditoria de vagas antes de alterar a capacidade.");
+            if (dto.TotalSlots.Value < calculatedOccupied)
+                throw new ConflictException($"Não é possível reduzir as vagas para {dto.TotalSlots.Value} pois já existem {calculatedOccupied} inscrições confirmadas.");
             ev.TotalVagas = dto.TotalSlots.Value;
-            if (ev.Status == StatusEvento.Esgotado && ev.VagasOcupadas < ev.TotalVagas)
+            if (ev.Status == StatusEvento.Esgotado && calculatedOccupied < ev.TotalVagas)
                 ev.Status = StatusEvento.Aberto;
-            else if (ev.Status == StatusEvento.Aberto && ev.VagasOcupadas >= ev.TotalVagas)
+            else if (ev.Status == StatusEvento.Aberto && calculatedOccupied >= ev.TotalVagas)
                 ev.Status = StatusEvento.Esgotado;
         }
 
@@ -482,7 +511,8 @@ public sealed class EventoService
         ev.AtualizadoEm = _clock.UtcNow;
 
         await _db.SaveChangesAsync(ct);
-        return MapEventDto(ev);
+        var occupiedAfterUpdate = await GetOccupiedSlotsAsync(ev.Id, ct);
+        return MapEventDto(ev, occupiedAfterUpdate);
     }
 
     public async Task DeleteAsync(Guid eventId, Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)
@@ -569,7 +599,7 @@ public sealed class EventoService
     private static string FormatDayMonth(DateTimeOffset dt)
         => dt.ToString("dd MMM", PtBrCulture).Replace(".", string.Empty).ToUpperInvariant();
 
-    public static EventDto MapEventDto(Evento ev) => new()
+    public static EventDto MapEventDto(Evento ev, int? occupiedSlots = null) => new()
     {
         Id = ev.Id.ToString(),
         Title = ev.Titulo,
@@ -582,7 +612,7 @@ public sealed class EventoService
         Workload = ev.CargaHoraria,
         Location = ev.Local,
         TotalSlots = ev.TotalVagas,
-        EnrolledSlots = ev.VagasOcupadas,
+        EnrolledSlots = occupiedSlots ?? ev.VagasOcupadas,
         Status = ev.Status.ToApiString(),
         ImageUrl = ev.ImagemUrl,
         OrganizerId = ev.OrganizadorId.ToString(),
@@ -606,4 +636,26 @@ public sealed class EventoService
             })
             .ToList()
     };
+
+    private async Task<int> GetOccupiedSlotsAsync(Guid eventId, CancellationToken ct) =>
+        await _db.Inscricoes
+            .AsNoTracking()
+            .Where(InscricaoRules.ConsomeVagaPredicate)
+            .CountAsync(i => i.EventoId == eventId, ct);
+
+    private async Task<Dictionary<Guid, int>> GetOccupiedSlotsByEventAsync(
+        IReadOnlyCollection<Guid> eventIds,
+        CancellationToken ct)
+    {
+        if (eventIds.Count == 0)
+            return new Dictionary<Guid, int>();
+
+        return await _db.Inscricoes
+            .AsNoTracking()
+            .Where(InscricaoRules.ConsomeVagaPredicate)
+            .Where(i => eventIds.Contains(i.EventoId))
+            .GroupBy(i => i.EventoId)
+            .Select(group => new { EventId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(item => item.EventId, item => item.Count, ct);
+    }
 }

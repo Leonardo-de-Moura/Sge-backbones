@@ -93,6 +93,7 @@ builder.Services.AddSingleton<ITokenService, TokenService>();
 builder.Services.AddSingleton<ICertificatePdfGenerator, CertificatePdfGenerator>();
 builder.Services.AddSingleton<IPerformanceReportExporter, PerformanceReportExporter>();
 builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddSingleton<IUniqueConstraintViolationDetector, PostgresConstraintViolationDetector>();
 builder.Services.AddScoped<DatabaseSeeder>();
 
 builder.Services.AddHttpClient<IEmailService, BrevoEmailService>(client =>

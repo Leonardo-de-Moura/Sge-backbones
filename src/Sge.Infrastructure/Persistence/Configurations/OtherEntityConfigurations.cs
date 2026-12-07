@@ -53,7 +53,7 @@ public sealed class InscricaoConfiguration : IEntityTypeConfiguration<Inscricao>
                 v => v.ToApiString(),
                 v => v == "cancelado" ? StatusInscricao.Cancelado : v == "pendente" ? StatusInscricao.Pendente : StatusInscricao.Confirmado)
             .IsRequired();
-        builder.Property(x => x.CodigoTicket).HasColumnName("codigo_ticket").HasMaxLength(40).IsRequired();
+        builder.Property(x => x.CodigoTicket).HasColumnName("codigo_ticket").HasMaxLength(64).IsRequired();
         builder.Property(x => x.StatusPresenca)
             .HasColumnName("status_presenca")
             .HasMaxLength(20)

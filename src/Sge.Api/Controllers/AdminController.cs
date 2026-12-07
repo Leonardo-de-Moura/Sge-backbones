@@ -26,6 +26,14 @@ public sealed class AdminController : ApiControllerBase
         return OkEnvelope(metrics);
     }
 
+    [HttpGet("auditoria/vagas")]
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<EventCapacityDiscrepancyDto>>>> GetCapacityDiscrepancies(
+        CancellationToken ct)
+    {
+        var discrepancies = await _adminService.GetCapacityDiscrepanciesAsync(ct);
+        return OkEnvelope(discrepancies);
+    }
+
     [HttpGet("usuarios")]
     public async Task<ActionResult<ApiResponse<PaginatedResult<AdminUserSummaryDto>>>> GetUsers(
         [FromQuery] AdminUsersFilterQuery filter,

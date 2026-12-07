@@ -10,64 +10,105 @@ namespace Sge.Application.Services;
 
 public sealed class InscricaoService
 {
+    private const int MaxTicketInsertAttempts = 3;
+    private const int MaxTicketGenerationAttempts = 3;
+    private const string TicketUniqueConstraintName = "ux_inscricoes_ticket";
+    private const string ActiveRegistrationUniqueConstraintName = "ux_inscricoes_usuario_evento_ativa";
+
     private readonly ISgeDbContext _db;
     private readonly ITokenService _tokenService;
     private readonly IDateTimeProvider _clock;
+    private readonly IUniqueConstraintViolationDetector _constraintViolationDetector;
 
-    public InscricaoService(ISgeDbContext db, ITokenService tokenService, IDateTimeProvider clock)
+    public InscricaoService(
+        ISgeDbContext db,
+        ITokenService tokenService,
+        IDateTimeProvider clock,
+        IUniqueConstraintViolationDetector constraintViolationDetector)
     {
         _db = db;
         _tokenService = tokenService;
         _clock = clock;
+        _constraintViolationDetector = constraintViolationDetector;
     }
 
     public async Task<RegistrationDto> RegisterAsync(Guid userId, Guid eventId, CancellationToken ct = default)
     {
-        return await _db.ExecuteAtomicAsync(async token =>
+        for (var attempt = 1; attempt <= MaxTicketInsertAttempts; attempt++)
         {
-            var ev = await _db.Eventos.FirstOrDefaultAsync(e => e.Id == eventId, token)
-                ?? throw new NotFoundException("Evento não encontrado.");
-
-            var alreadyActive = await _db.Inscricoes
-                .AnyAsync(i => i.UsuarioId == userId && i.EventoId == eventId && i.Status != StatusInscricao.Cancelado, token);
-
-            if (alreadyActive)
-                throw new ConflictException("Você já está inscrito neste evento.");
-
-            if (ev.Status != StatusEvento.Aberto || ev.VagasOcupadas >= ev.TotalVagas)
-                throw new BusinessRuleException("Não há vagas disponíveis para este evento.");
-
-            var now = _clock.UtcNow;
-            ev.VagasOcupadas += 1;
-            if (ev.VagasOcupadas >= ev.TotalVagas)
-                ev.Status = StatusEvento.Esgotado;
-            ev.AtualizadoEm = now;
-
-            var inscricao = new Inscricao
-            {
-                Id = Guid.NewGuid(),
-                UsuarioId = userId,
-                EventoId = ev.Id,
-                Status = StatusInscricao.Confirmado,
-                CodigoTicket = _tokenService.GenerateTicketCode(),
-                StatusPresenca = StatusPresenca.Pendente,
-                CriadoEm = now,
-                AtualizadoEm = now
-            };
-
-            _db.Inscricoes.Add(inscricao);
-
             try
             {
-                await _db.SaveChangesAsync(token);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                throw new ConflictException("Conflito de concorrência ao reservar vaga. Tente novamente.");
-            }
+                return await _db.ExecuteAtomicAsync(async token =>
+                {
+                    var ev = await _db.Eventos.FirstOrDefaultAsync(e => e.Id == eventId, token)
+                        ?? throw new NotFoundException("Evento não encontrado.");
 
-            return MapRegistrationDto(inscricao, ev);
-        }, ct);
+                    var alreadyActive = await _db.Inscricoes
+                        .Where(InscricaoRules.AtivaPredicate)
+                        .AnyAsync(i => i.UsuarioId == userId && i.EventoId == eventId, token);
+
+                    if (alreadyActive)
+                        throw new ConflictException("Você já está inscrito neste evento.");
+
+                    var calculatedOccupied = await _db.Inscricoes
+                        .Where(InscricaoRules.ConsomeVagaPredicate)
+                        .CountAsync(i => i.EventoId == eventId, token);
+                    if (ev.VagasOcupadas != calculatedOccupied)
+                        throw new ConflictException("O contador de vagas diverge das inscrições confirmadas. Consulte a auditoria de vagas antes de reservar.");
+
+                    if (ev.Status != StatusEvento.Aberto || calculatedOccupied >= ev.TotalVagas)
+                        throw new BusinessRuleException("Não há vagas disponíveis para este evento.");
+
+                    var now = _clock.UtcNow;
+                    var ticketCode = await GenerateAvailableTicketCodeAsync(token);
+                    var inscricao = new Inscricao
+                    {
+                        Id = Guid.NewGuid(),
+                        UsuarioId = userId,
+                        EventoId = ev.Id,
+                        Status = StatusInscricao.Confirmado,
+                        CodigoTicket = ticketCode,
+                        StatusPresenca = StatusPresenca.Pendente,
+                        CriadoEm = now,
+                        AtualizadoEm = now
+                    };
+
+                    if (InscricaoRules.ConsomeVaga(inscricao.Status))
+                    {
+                        ev.VagasOcupadas += 1;
+                        if (ev.VagasOcupadas >= ev.TotalVagas)
+                            ev.Status = StatusEvento.Esgotado;
+                        ev.AtualizadoEm = now;
+                    }
+
+                    _db.Inscricoes.Add(inscricao);
+
+                    try
+                    {
+                        await _db.SaveChangesAsync(token);
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        throw new ConflictException("Conflito de concorrência ao reservar vaga. Tente novamente.");
+                    }
+
+                    return MapRegistrationDto(inscricao, ev);
+                }, ct);
+            }
+            catch (DbUpdateException ex) when (_constraintViolationDetector.IsViolation(ex, ActiveRegistrationUniqueConstraintName))
+            {
+                _db.ClearChangeTracker();
+                throw new ConflictException("Você já está inscrito neste evento.");
+            }
+            catch (DbUpdateException ex) when (_constraintViolationDetector.IsViolation(ex, TicketUniqueConstraintName))
+            {
+                _db.ClearChangeTracker();
+                if (attempt == MaxTicketInsertAttempts)
+                    throw new ConflictException("Não foi possível gerar um ticket exclusivo. Tente novamente.");
+            }
+        }
+
+        throw new ConflictException("Não foi possível gerar um ticket exclusivo. Tente novamente.");
     }
 
     public async Task<IReadOnlyList<RegistrationDto>> GetMyRegistrationsAsync(Guid userId, CancellationToken ct = default)
@@ -137,11 +178,12 @@ public sealed class InscricaoService
             if (reg.Status != StatusInscricao.Cancelado)
             {
                 var now = _clock.UtcNow;
+                var consumesVacancy = InscricaoRules.ConsomeVaga(reg.Status);
                 reg.Status = StatusInscricao.Cancelado;
                 reg.StatusPresenca = StatusPresenca.Ausente;
                 reg.AtualizadoEm = now;
 
-                if (reg.Evento is not null && reg.Evento.VagasOcupadas > 0)
+                if (consumesVacancy && reg.Evento is not null && reg.Evento.VagasOcupadas > 0)
                 {
                     reg.Evento.VagasOcupadas -= 1;
                     if (reg.Evento.Status == StatusEvento.Esgotado && reg.Evento.VagasOcupadas < reg.Evento.TotalVagas)
@@ -154,6 +196,19 @@ public sealed class InscricaoService
 
             return MapRegistrationDto(reg, reg.Evento);
         }, ct);
+    }
+
+    private async Task<string> GenerateAvailableTicketCodeAsync(CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < MaxTicketGenerationAttempts; attempt++)
+        {
+            var code = _tokenService.GenerateTicketCode();
+            var exists = await _db.Inscricoes.AnyAsync(i => i.CodigoTicket == code, ct);
+            if (!exists)
+                return code;
+        }
+
+        throw new ConflictException("Não foi possível gerar um ticket exclusivo. Tente novamente.");
     }
 
     private static RegistrationDto MapRegistrationDto(Inscricao i, Evento? ev) => new()

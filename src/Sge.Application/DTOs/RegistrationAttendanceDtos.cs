@@ -38,6 +38,7 @@ public sealed class ParticipantAttendanceDto
     public string Email { get; init; } = string.Empty;
     public string Matricula { get; init; } = string.Empty;
     public string Status { get; init; } = "pendente";
+    public string RegistrationStatus { get; init; } = "confirmado";
     public string? AvatarUrl { get; init; }
     public bool CertificateIssued { get; init; }
 }

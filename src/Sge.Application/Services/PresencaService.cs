@@ -227,6 +227,7 @@ public sealed class PresencaService
         Email = i.Usuario?.Email ?? string.Empty,
         Matricula = i.Usuario?.Matricula ?? i.Usuario?.Siape ?? "---",
         Status = i.StatusPresenca.ToApiString(),
+        RegistrationStatus = i.Status.ToApiString(),
         AvatarUrl = i.Usuario?.AvatarUrl,
         CertificateIssued = i.Certificado is not null && i.Certificado.Status == StatusCertificado.Valido
     };

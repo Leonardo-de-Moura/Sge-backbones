@@ -20,6 +20,12 @@ public interface ISgeDbContext
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task<T> ExecuteAtomicAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken = default);
+    void ClearChangeTracker();
+}
+
+public interface IUniqueConstraintViolationDetector
+{
+    bool IsViolation(Exception exception, string constraintName);
 }
 
 public interface IPasswordHasher

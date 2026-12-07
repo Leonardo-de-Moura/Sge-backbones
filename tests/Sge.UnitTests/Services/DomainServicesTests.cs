@@ -224,9 +224,10 @@ public sealed class DomainServicesTests
         });
         var eventId = Guid.Parse(ev.Id);
 
-        var inscricaoService = new InscricaoService(db, tokenService, clock);
+        var inscricaoService = new InscricaoService(db, tokenService, clock, new PostgresConstraintViolationDetector());
         var reg1 = await inscricaoService.RegisterAsync(student1.Id, eventId);
         reg1.Status.Should().Be("confirmado");
+        (await db.Eventos.SingleAsync(e => e.Id == eventId)).VagasOcupadas.Should().Be(1);
 
         Func<Task> dup = () => inscricaoService.RegisterAsync(student1.Id, eventId);
         await dup.Should().ThrowAsync<ConflictException>();
@@ -235,9 +236,23 @@ public sealed class DomainServicesTests
         await full.Should().ThrowAsync<BusinessRuleException>();
 
         await inscricaoService.CancelAsync(Guid.Parse(reg1.Id), student1.Id, PapelUsuario.Aluno);
+        await inscricaoService.CancelAsync(Guid.Parse(reg1.Id), student1.Id, PapelUsuario.Aluno);
+        (await db.Eventos.SingleAsync(e => e.Id == eventId)).VagasOcupadas.Should().Be(0);
 
         var reg2 = await inscricaoService.RegisterAsync(student2.Id, eventId);
         reg2.Status.Should().Be("confirmado");
+        (await db.Eventos.SingleAsync(e => e.Id == eventId)).VagasOcupadas.Should().Be(1);
+
+        var pending = new Inscricao
+        {
+            Id = Guid.NewGuid(), UsuarioId = student1.Id, EventoId = eventId,
+            Status = StatusInscricao.Pendente, CodigoTicket = "PENDING-TEST",
+            CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow
+        };
+        db.Inscricoes.Add(pending);
+        await db.SaveChangesAsync();
+        await inscricaoService.CancelAsync(pending.Id, student1.Id, PapelUsuario.Aluno);
+        (await db.Eventos.SingleAsync(e => e.Id == eventId)).VagasOcupadas.Should().Be(1);
     }
 
     [Fact]
@@ -261,8 +276,8 @@ public sealed class DomainServicesTests
             Descricao = "Seminário completo de arquitetura.",
             Categoria = "Seminário",
             Modalidade = ModalidadeEvento.Online,
-            DataInicio = clock.UtcNow.AddDays(1),
-            DataFim = clock.UtcNow.AddDays(1).AddHours(6),
+            DataInicio = clock.UtcNow.AddHours(-2),
+            DataFim = clock.UtcNow.AddHours(1),
             RotuloDiaMes = "11 JUL",
             CargaHoraria = "6 horas",
             CargaHorariaHoras = 6,
@@ -290,6 +305,17 @@ public sealed class DomainServicesTests
 
         var certService = new CertificadoService(db, tokenService, pdfGen, clock);
 
+        Func<Task> issueBeforeEventEnd = () => certService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = ev.Id }, teacher.Id, PapelUsuario.Professor);
+        await issueBeforeEventEnd.Should().ThrowAsync<ConflictException>();
+        (await db.Certificados.CountAsync()).Should().Be(0);
+
+        // The exact end instant is eligible because the policy is DataFim <= clock.UtcNow.
+        ev = await db.Eventos.SingleAsync(e => e.Id == ev.Id);
+        ev.DataFim = clock.UtcNow;
+        await db.SaveChangesAsync();
+        insc = await db.Inscricoes.SingleAsync(i => i.Id == insc.Id);
+
         // Cannot issue when presence is Pendente
         var noPresence = await certService.IssueCertificatesAsync(
             new IssueCertificatesRequestDto { EventId = ev.Id, AttendanceIds = new List<Guid> { insc.Id } },
@@ -297,8 +323,32 @@ public sealed class DomainServicesTests
             PapelUsuario.Professor);
         noPresence.TotalIssued.Should().Be(0);
 
-        // Confirm presence, then issue
+        insc.Status = StatusInscricao.Pendente;
         insc.StatusPresenca = StatusPresenca.Presente;
+        insc.CheckInEm = clock.UtcNow;
+        await db.SaveChangesAsync();
+        var pendingRegistration = await certService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = ev.Id }, teacher.Id, PapelUsuario.Professor);
+        pendingRegistration.TotalIssued.Should().Be(0);
+
+        insc.Status = StatusInscricao.Cancelado;
+        await db.SaveChangesAsync();
+        var cancelledRegistration = await certService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = ev.Id }, teacher.Id, PapelUsuario.Professor);
+        cancelledRegistration.TotalIssued.Should().Be(0);
+
+        // Confirm presence, then issue
+        insc.Status = StatusInscricao.Confirmado;
+        insc.StatusPresenca = StatusPresenca.Presente;
+        insc.CheckInEm = clock.UtcNow.AddMinutes(1);
+        await db.SaveChangesAsync();
+
+        Func<Task> issueWithFutureCheckIn = () => certService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = ev.Id }, teacher.Id, PapelUsuario.Professor);
+        await issueWithFutureCheckIn.Should().ThrowAsync<ConflictException>();
+        (await db.Certificados.CountAsync()).Should().Be(0);
+
+        insc = await db.Inscricoes.SingleAsync(i => i.Id == insc.Id);
         insc.CheckInEm = clock.UtcNow;
         await db.SaveChangesAsync();
 
@@ -326,6 +376,54 @@ public sealed class DomainServicesTests
         var auditMock = new Mock<IAuditService>();
         var adminService = new AdminService(db, tokenService, emailMock.Object, clock, auditMock.Object);
         await adminService.RevokeCertificateAsync(admin.Id, cert.Id, "Presença invalidada na auditoria.");
+
+        ev.DataFim = clock.UtcNow.AddMinutes(1);
+        await db.SaveChangesAsync();
+        Func<Task> reissueBeforeEventEnd = () => adminService.ReissueCertificateAsync(admin.Id, cert.Id);
+        await reissueBeforeEventEnd.Should().ThrowAsync<ConflictException>();
+        (await db.Certificados.AsNoTracking().SingleAsync()).Status.Should().Be(StatusCertificado.Revogado);
+
+        ev = await db.Eventos.SingleAsync(e => e.Id == ev.Id);
+        ev.DataFim = clock.UtcNow;
+        await db.SaveChangesAsync();
+        var reissuedAfterEventEnd = await adminService.ReissueCertificateAsync(admin.Id, cert.Id);
+        reissuedAfterEventEnd.Status.Should().Be("Valido");
+        await adminService.RevokeCertificateAsync(admin.Id, cert.Id, "Preparação dos testes de inelegibilidade.");
+
+        // A revoked certificate cannot be reissued after registration eligibility is lost.
+        insc = await db.Inscricoes.SingleAsync(i => i.Id == insc.Id);
+        insc.Status = StatusInscricao.Cancelado;
+        await db.SaveChangesAsync();
+        Func<Task> reissueCancelled = () => adminService.ReissueCertificateAsync(admin.Id, cert.Id);
+        await reissueCancelled.Should().ThrowAsync<ConflictException>();
+        (await db.Certificados.AsNoTracking().SingleAsync()).Status.Should().Be(StatusCertificado.Revogado);
+
+        var currentRegistration = await db.Inscricoes.SingleAsync(i => i.Id == insc.Id);
+        currentRegistration.Status = StatusInscricao.Confirmado;
+        currentRegistration.StatusPresenca = StatusPresenca.Ausente;
+        currentRegistration.CheckInEm = null;
+        await db.SaveChangesAsync();
+        Func<Task> reissueWithoutPresence = () => adminService.ReissueCertificateAsync(admin.Id, cert.Id);
+        await reissueWithoutPresence.Should().ThrowAsync<ConflictException>();
+
+        currentRegistration = await db.Inscricoes.SingleAsync(i => i.Id == insc.Id);
+        currentRegistration.StatusPresenca = StatusPresenca.Presente;
+        currentRegistration.CheckInEm = clock.UtcNow.AddMinutes(1);
+        await db.SaveChangesAsync();
+        Func<Task> reissueWithFutureCheckIn = () => adminService.ReissueCertificateAsync(admin.Id, cert.Id);
+        await reissueWithFutureCheckIn.Should().ThrowAsync<ConflictException>();
+
+        currentRegistration = await db.Inscricoes.SingleAsync(i => i.Id == insc.Id);
+        currentRegistration.CheckInEm = clock.UtcNow;
+        var cancelledEvent = await db.Eventos.SingleAsync(e => e.Id == ev.Id);
+        cancelledEvent.Status = StatusEvento.Cancelado;
+        await db.SaveChangesAsync();
+        Func<Task> reissueCancelledEvent = () => adminService.ReissueCertificateAsync(admin.Id, cert.Id);
+        await reissueCancelledEvent.Should().ThrowAsync<ConflictException>();
+        Func<Task> issueForCancelledEvent = () => certService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = ev.Id }, teacher.Id, PapelUsuario.Professor);
+        await issueForCancelledEvent.Should().ThrowAsync<ConflictException>();
+        (await db.Certificados.AsNoTracking().SingleAsync()).Status.Should().Be(StatusCertificado.Revogado);
 
         Func<Task> validateRevoked = () => certService.ValidateByCodeAsync(code);
         await validateRevoked.Should().ThrowAsync<NotFoundException>();
@@ -414,8 +512,9 @@ public sealed class DomainServicesTests
         {
             TotalEvents = 1,
             UpcomingEvents = 1,
-            TotalRegistrations = 2,
+            TotalRegistrations = 3,
             ConfirmedParticipants = 2,
+            PendingRegistrations = 1,
             AttendanceCount = 1,
             AttendanceRate = 50m,
             OccupancyRate = 40m,
@@ -432,9 +531,24 @@ public sealed class DomainServicesTests
                     TotalSlots = 50,
                     Registrations = 2,
                     ConfirmedParticipants = 2,
+                    PendingRegistrations = 0,
                     AttendanceCount = 1,
                     AttendanceRate = 50m,
                     OccupancyRate = 4m
+                },
+                new()
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Title = "Evento Cancelado",
+                    Category = "Congresso",
+                    Status = "Cancelado",
+                    StartDate = new DateTimeOffset(2026, 11, 10, 8, 0, 0, TimeSpan.Zero),
+                    Location = "Campus Cedro",
+                    TotalSlots = 10,
+                    Registrations = 2,
+                    ConfirmedParticipants = 1,
+                    PendingRegistrations = 1,
+                    OccupancyRate = 0m
                 }
             }
         };
@@ -444,8 +558,43 @@ public sealed class DomainServicesTests
         var xlsx = exporter.GenerateXlsx(dashboard, "indicadores_institucionais_2026");
 
         Encoding.UTF8.GetString(csv).Should().Contain("Semana de Tecnologia");
+        Encoding.UTF8.GetString(csv).Should().Contain("Pendentes");
+        Encoding.UTF8.GetString(csv).Should().Contain("Histórica");
         csv.Take(3).Should().Equal(0xEF, 0xBB, 0xBF);
         xlsx.Take(4).Should().Equal(0x50, 0x4B, 0x03, 0x04);
+    }
+
+    [Fact]
+    public void TicketLengthMigration_Down_ShouldGuardLongTicketsBeforeAlteringColumn()
+    {
+        var migration = new Sge.Infrastructure.Persistence.Migrations.IncreaseTicketCodeLength();
+        var builder = new Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder("Npgsql.EntityFrameworkCore.PostgreSQL");
+        var down = typeof(Sge.Infrastructure.Persistence.Migrations.IncreaseTicketCodeLength)
+            .GetMethod("Down", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        down.Invoke(migration, new object[] { builder });
+
+        builder.Operations.Should().HaveCount(2);
+        builder.Operations[0].Should().BeOfType<Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation>();
+        ((Microsoft.EntityFrameworkCore.Migrations.Operations.SqlOperation)builder.Operations[0])
+            .Sql.Should().Contain("length(codigo_ticket) > 40").And.Contain("RAISE EXCEPTION");
+        builder.Operations[1].Should().BeOfType<Microsoft.EntityFrameworkCore.Migrations.Operations.AlterColumnOperation>();
+    }
+
+    [Fact]
+    public void PostgresConstraintDetector_ShouldMatchSqlStateAndExactConstraintName()
+    {
+        var detector = new PostgresConstraintViolationDetector();
+        var duplicateActive = new Npgsql.PostgresException(
+            "duplicate key", "ERROR", "ERROR", "23505", constraintName: "ux_inscricoes_usuario_evento_ativa");
+        var duplicateTicket = new Npgsql.PostgresException(
+            "duplicate key", "ERROR", "ERROR", "23505", constraintName: "ux_inscricoes_ticket");
+        var checkViolation = new Npgsql.PostgresException(
+            "check failed", "ERROR", "ERROR", "23514", constraintName: "ux_inscricoes_usuario_evento_ativa");
+
+        detector.IsViolation(new DbUpdateException("save failed", duplicateActive), "ux_inscricoes_usuario_evento_ativa").Should().BeTrue();
+        detector.IsViolation(new DbUpdateException("save failed", duplicateTicket), "ux_inscricoes_usuario_evento_ativa").Should().BeFalse();
+        detector.IsViolation(new DbUpdateException("save failed", checkViolation), "ux_inscricoes_usuario_evento_ativa").Should().BeFalse();
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Sge.Application.Abstractions;
+using Sge.Application.Common;
 using Sge.Application.DTOs;
 using Sge.Domain.Common;
 using Sge.Domain.Entities;
@@ -79,69 +80,84 @@ public sealed class CertificadoService
         PapelUsuario actorRole,
         CancellationToken ct = default)
     {
-        var ev = await _db.Eventos.AsNoTracking().FirstOrDefaultAsync(e => e.Id == dto.EventId, ct)
-            ?? throw new NotFoundException("Evento não encontrado.");
-
-        EventoService.EnsureOwnerOrAdmin(ev, actorId, actorRole);
-
-        var query = _db.Inscricoes
-            .Include(i => i.Certificado)
-            .Where(i => i.EventoId == dto.EventId &&
-                        i.Status == StatusInscricao.Confirmado &&
-                        i.StatusPresenca == StatusPresenca.Presente);
-
-        if (dto.AttendanceIds is { Count: > 0 })
+        return await _db.ExecuteAtomicAsync(async token =>
         {
-            query = query.Where(i => dto.AttendanceIds.Contains(i.Id));
-        }
+            var ev = await _db.Eventos.FirstOrDefaultAsync(e => e.Id == dto.EventId, token)
+                ?? throw new NotFoundException("Evento não encontrado.");
 
-        var targets = await query.ToListAsync(ct);
-        var now = _clock.UtcNow;
-        var issuedCodes = new List<string>();
+            EventoService.EnsureOwnerOrAdmin(ev, actorId, actorRole);
+            var now = _clock.UtcNow;
+            CertificateEligibility.EnsureEventCanIssue(ev, now);
 
-        foreach (var reg in targets)
-        {
-            if (reg.Certificado is not null)
+            var query = _db.Inscricoes
+                .Include(i => i.Certificado)
+                .Where(i => i.EventoId == dto.EventId &&
+                            i.Status == StatusInscricao.Confirmado &&
+                            i.StatusPresenca == StatusPresenca.Presente &&
+                            i.CheckInEm != null);
+
+            if (dto.AttendanceIds is { Count: > 0 })
             {
-                if (reg.Certificado.Status == StatusCertificado.Valido)
-                    continue;
-
-                var newCode = _tokenService.GenerateValidationCode();
-                reg.Certificado.Status = StatusCertificado.Valido;
-                reg.Certificado.CodigoValidacao = newCode;
-                reg.Certificado.EmitidoEm = now;
-                reg.Certificado.RevogadoEm = null;
-                reg.Certificado.MotivoRevogacao = null;
-                reg.Certificado.AtualizadoEm = now;
-                reg.Certificado.EmitidoPorId = actorId;
-                issuedCodes.Add(newCode);
-                continue;
+                query = query.Where(i => dto.AttendanceIds.Contains(i.Id));
             }
 
-            var code = _tokenService.GenerateValidationCode();
-            _db.Certificados.Add(new Certificado
+            var targets = await query.ToListAsync(token);
+            var issuedCodes = new List<string>();
+
+            foreach (var reg in targets)
             {
-                Id = Guid.NewGuid(),
-                UsuarioId = reg.UsuarioId,
-                EventoId = ev.Id,
-                InscricaoId = reg.Id,
-                EmitidoPorId = actorId,
-                CodigoValidacao = code,
-                CargaHoraria = ev.CargaHoraria,
-                Status = StatusCertificado.Valido,
-                EmitidoEm = now,
-                AtualizadoEm = now
-            });
-            issuedCodes.Add(code);
-        }
+                CertificateEligibility.EnsureEligible(reg, ev, now);
 
-        await _db.SaveChangesAsync(ct);
+                if (reg.Certificado is not null)
+                {
+                    if (reg.Certificado.Status == StatusCertificado.Valido)
+                        continue;
 
-        return new IssueResultDto
-        {
-            TotalIssued = issuedCodes.Count,
-            IssuedCodes = issuedCodes
-        };
+                    var newCode = _tokenService.GenerateValidationCode();
+                    reg.Certificado.Status = StatusCertificado.Valido;
+                    reg.Certificado.CodigoValidacao = newCode;
+                    reg.Certificado.EmitidoEm = now;
+                    reg.Certificado.RevogadoEm = null;
+                    reg.Certificado.MotivoRevogacao = null;
+                    reg.Certificado.AtualizadoEm = now;
+                    reg.Certificado.EmitidoPorId = actorId;
+                    issuedCodes.Add(newCode);
+                }
+                else
+                {
+                    var code = _tokenService.GenerateValidationCode();
+                    _db.Certificados.Add(new Certificado
+                    {
+                        Id = Guid.NewGuid(),
+                        UsuarioId = reg.UsuarioId,
+                        EventoId = ev.Id,
+                        InscricaoId = reg.Id,
+                        EmitidoPorId = actorId,
+                        CodigoValidacao = code,
+                        CargaHoraria = ev.CargaHoraria,
+                        Status = StatusCertificado.Valido,
+                        EmitidoEm = now,
+                        AtualizadoEm = now
+                    });
+                    issuedCodes.Add(code);
+                }
+
+                // Touch the xmin-protected registration row. Cancellation and certificate
+                // issuance now compete on the same version inside their transactions.
+                reg.AtualizadoEm = now > reg.AtualizadoEm ? now : reg.AtualizadoEm.AddTicks(1);
+            }
+
+            if (issuedCodes.Count > 0)
+                ev.AtualizadoEm = now > ev.AtualizadoEm ? now : ev.AtualizadoEm.AddTicks(1);
+
+            await _db.SaveChangesAsync(token);
+
+            return new IssueResultDto
+            {
+                TotalIssued = issuedCodes.Count,
+                IssuedCodes = issuedCodes
+            };
+        }, ct);
     }
 
     public async Task<(byte[] PdfBytes, string FileName)> DownloadPdfAsync(

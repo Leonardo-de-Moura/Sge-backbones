@@ -398,8 +398,8 @@ namespace Sge.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("CodigoTicket")
                         .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
                         .HasColumnName("codigo_ticket");
 
                     b.Property<DateTimeOffset>("CriadoEm")

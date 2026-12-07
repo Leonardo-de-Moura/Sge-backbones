@@ -100,6 +100,9 @@ public sealed class DashboardStatsDto
     public int EventsUnderManagement { get; init; }
     public int ActiveEventsCount { get; init; }
     public int TotalEnrolledCount { get; init; }
+    public int OccupiedSlots { get; init; }
+    public int ConfirmedParticipants { get; init; }
+    public int PendingRegistrations { get; init; }
     public int TodayNewEnrolledCount { get; init; }
     public int ConfirmedAttendancePercentage { get; init; }
     public int IssuedCertificatesCount { get; init; }
@@ -123,6 +126,7 @@ public sealed class PerformanceDashboardDto
     public int CompletedEvents { get; init; }
     public int TotalRegistrations { get; init; }
     public int ConfirmedParticipants { get; init; }
+    public int PendingRegistrations { get; init; }
     public int AttendanceCount { get; init; }
     public decimal AttendanceRate { get; init; }
     public decimal OccupancyRate { get; init; }
@@ -144,6 +148,7 @@ public sealed class EventPerformanceDto
     public int TotalSlots { get; init; }
     public int Registrations { get; init; }
     public int ConfirmedParticipants { get; init; }
+    public int PendingRegistrations { get; init; }
     public int AttendanceCount { get; init; }
     public decimal AttendanceRate { get; init; }
     public decimal OccupancyRate { get; init; }
@@ -154,7 +159,19 @@ public sealed class RegistrationTrendDto
     public string Period { get; init; } = string.Empty;
     public int Registrations { get; init; }
     public int ConfirmedParticipants { get; init; }
+    public int PendingRegistrations { get; init; }
     public int AttendanceCount { get; init; }
+}
+
+public sealed class EventCapacityDiscrepancyDto
+{
+    public string EventId { get; init; } = string.Empty;
+    public string EventTitle { get; init; } = string.Empty;
+    public string EventStatus { get; init; } = string.Empty;
+    public int TotalSlots { get; init; }
+    public int StoredOccupiedSlots { get; init; }
+    public int CalculatedOccupiedSlots { get; init; }
+    public int Difference { get; init; }
 }
 
 public sealed class PerformanceDimensionDto

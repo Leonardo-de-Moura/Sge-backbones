@@ -43,6 +43,9 @@ public sealed class AdminMetricsDto
     public int TotalEvents { get; init; }
     public int ActiveEvents { get; init; }
     public int TotalRegistrations { get; init; }
+    public int ConfirmedParticipants { get; init; }
+    public int PendingRegistrations { get; init; }
+    public int OccupiedSlots { get; init; }
     public int IssuedCertificates { get; init; }
     public int RevokedCertificates { get; init; }
 }

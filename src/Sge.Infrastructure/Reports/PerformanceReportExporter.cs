@@ -15,7 +15,7 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
         var sb = new StringBuilder();
         sb.Append('\uFEFF');
 
-        sb.AppendLine("Título;Categoria;Data;Situação;Local;Vagas;Inscrições;Confirmados;Presenças;Comparecimento (%);Ocupação (%)");
+        sb.AppendLine("Título;Categoria;Data;Situação;Local;Vagas;Inscrições ativas;Confirmados;Pendentes;Presenças;Comparecimento (%);Ocupação (%);Tipo de ocupação");
         foreach (var item in dashboard.Events)
         {
             var values = new[]
@@ -28,9 +28,11 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
                 item.TotalSlots.ToString(PtBr),
                 item.Registrations.ToString(PtBr),
                 item.ConfirmedParticipants.ToString(PtBr),
+                item.PendingRegistrations.ToString(PtBr),
                 item.AttendanceCount.ToString(PtBr),
                 item.AttendanceRate.ToString("N1", PtBr),
-                item.OccupancyRate.ToString("N1", PtBr)
+                GetExportOccupancyRate(item).ToString("N1", PtBr),
+                item.Status == "Cancelado" ? "Histórica" : "Operacional"
             };
             sb.AppendLine(string.Join(';', values.Select(EscapeCsv)));
         }
@@ -54,11 +56,12 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
             ("Eventos", dashboard.TotalEvents),
             ("Eventos futuros", dashboard.UpcomingEvents),
             ("Eventos realizados", dashboard.CompletedEvents),
-            ("Inscrições recebidas", dashboard.TotalRegistrations),
+            ("Inscrições ativas", dashboard.TotalRegistrations),
             ("Participantes confirmados", dashboard.ConfirmedParticipants),
+            ("Inscrições pendentes", dashboard.PendingRegistrations),
             ("Presenças registradas", dashboard.AttendanceCount),
             ("Taxa de comparecimento", (double)dashboard.AttendanceRate),
-            ("Taxa de ocupação", (double)dashboard.OccupancyRate)
+            ("Taxa de ocupação operacional", (double)dashboard.OccupancyRate)
         };
 
         for (var i = 0; i < summaryRows.Length; i++)
@@ -74,7 +77,7 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
         var headers = new[]
         {
             "Título", "Categoria", "Data", "Situação", "Local", "Vagas",
-            "Inscrições", "Confirmados", "Presenças", "Comparecimento (%)", "Ocupação (%)"
+            "Inscrições ativas", "Confirmados", "Pendentes", "Presenças", "Comparecimento (%)", "Ocupação (%)", "Tipo de ocupação"
         };
         WriteHeader(eventsSheet, headers);
 
@@ -90,16 +93,18 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
             eventsSheet.Cell(row, 6).Value = item.TotalSlots;
             eventsSheet.Cell(row, 7).Value = item.Registrations;
             eventsSheet.Cell(row, 8).Value = item.ConfirmedParticipants;
-            eventsSheet.Cell(row, 9).Value = item.AttendanceCount;
-            eventsSheet.Cell(row, 10).Value = (double)item.AttendanceRate;
-            eventsSheet.Cell(row, 11).Value = (double)item.OccupancyRate;
+            eventsSheet.Cell(row, 9).Value = item.PendingRegistrations;
+            eventsSheet.Cell(row, 10).Value = item.AttendanceCount;
+            eventsSheet.Cell(row, 11).Value = (double)item.AttendanceRate;
+            eventsSheet.Cell(row, 12).Value = (double)GetExportOccupancyRate(item);
+            eventsSheet.Cell(row, 13).Value = item.Status == "Cancelado" ? "Histórica" : "Operacional";
         }
 
         eventsSheet.RangeUsed()?.SetAutoFilter();
         eventsSheet.Columns().AdjustToContents();
 
         var trendSheet = workbook.Worksheets.Add("Evolução");
-        WriteHeader(trendSheet, new[] { "Período", "Inscrições", "Confirmados", "Presenças" });
+        WriteHeader(trendSheet, new[] { "Período", "Inscrições ativas", "Confirmados", "Pendentes", "Presenças" });
         for (var i = 0; i < dashboard.RegistrationTrend.Count; i++)
         {
             var item = dashboard.RegistrationTrend[i];
@@ -107,7 +112,8 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
             trendSheet.Cell(row, 1).Value = item.Period;
             trendSheet.Cell(row, 2).Value = item.Registrations;
             trendSheet.Cell(row, 3).Value = item.ConfirmedParticipants;
-            trendSheet.Cell(row, 4).Value = item.AttendanceCount;
+            trendSheet.Cell(row, 4).Value = item.PendingRegistrations;
+            trendSheet.Cell(row, 5).Value = item.AttendanceCount;
         }
         trendSheet.RangeUsed()?.SetAutoFilter();
         trendSheet.Columns().AdjustToContents();
@@ -130,6 +136,13 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
         }
         sheet.Row(1).Height = 22;
     }
+
+    private static decimal GetExportOccupancyRate(EventPerformanceDto item) =>
+        item.Status == "Cancelado"
+            ? item.TotalSlots > 0
+                ? Math.Round(item.ConfirmedParticipants * 100m / item.TotalSlots, 1)
+                : 0m
+            : item.OccupancyRate;
 
     private static string EscapeCsv(string value)
     {

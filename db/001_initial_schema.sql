@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS inscricoes (
     usuario_id uuid NOT NULL,
     evento_id uuid NOT NULL,
     status character varying(20) NOT NULL DEFAULT 'confirmado',
-    codigo_ticket character varying(40) NOT NULL,
+    codigo_ticket character varying(64) NOT NULL,
     status_presenca character varying(20) NOT NULL DEFAULT 'pendente',
     checkin_em timestamp with time zone NULL,
     criado_em timestamp with time zone NOT NULL DEFAULT now(),
