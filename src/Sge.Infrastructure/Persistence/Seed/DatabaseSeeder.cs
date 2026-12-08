@@ -33,64 +33,62 @@ public sealed class DatabaseSeeder
     {
         var now = _clock.UtcNow;
 
-        // 1. Seed do Administrador inicial a partir de variáveis de ambiente (Production + Dev)
+        // 1. Resolve the explicitly configured root administrator. Never create or
+        // transfer the root privilege implicitly during application startup.
         var adminEmail = _config["SEED_ADMIN_EMAIL"]?.Trim().ToLowerInvariant();
-        var adminPassword = _config["SEED_ADMIN_PASSWORD"];
-        var adminName = string.IsNullOrWhiteSpace(_config["SEED_ADMIN_NAME"])
-            ? "Administrador SGE-IFCE"
-            : _config["SEED_ADMIN_NAME"]!.Trim();
+        if (string.IsNullOrWhiteSpace(adminEmail))
+            throw new InvalidOperationException("SEED_ADMIN_EMAIL deve identificar a conta de administrador raiz esperada.");
 
-        if (!string.IsNullOrWhiteSpace(adminEmail) && !string.IsNullOrWhiteSpace(adminPassword))
+        // IgnoreQueryFilters is intentional here so a soft-deleted duplicate is
+        // detected as ambiguity and can never be selected as the root account.
+        var matchingAccounts = await _db.Usuarios.IgnoreQueryFilters()
+            .Where(u => u.Email.Trim().ToLower() == adminEmail)
+            .ToListAsync(ct);
+
+        if (matchingAccounts.Count != 1)
         {
-            var hasRoot = await _db.Usuarios.IgnoreQueryFilters().AnyAsync(u => u.AdministradorRaiz, ct);
-            var configuredRoot = hasRoot ? null : await _db.Usuarios.IgnoreQueryFilters()
-                .FirstOrDefaultAsync(u => u.Email == adminEmail && u.Papel == PapelUsuario.Administrador, ct);
-            if (configuredRoot is not null)
-            {
-                configuredRoot.AdministradorRaiz = true;
-                configuredRoot.AtualizadoEm = now;
-                await _db.SaveChangesAsync(ct);
-            }
-            var adminExists = await _db.Usuarios
-                .IgnoreQueryFilters()
-                .AnyAsync(u => u.Email == adminEmail || (u.Papel == PapelUsuario.Administrador && u.ExcluidoEm == null), ct);
+            var reason = matchingAccounts.Count == 0
+                ? "não corresponde a uma conta existente"
+                : "corresponde a mais de uma conta após normalização";
+            throw new InvalidOperationException($"SEED_ADMIN_EMAIL {reason}; a inicialização foi interrompida sem alterar o administrador raiz.");
+        }
 
-            if (!adminExists)
-            {
-                var admin = new Usuario
-                {
-                    Id = Guid.NewGuid(),
-                    Nome = adminName,
-                    Email = adminEmail,
-                    SenhaHash = _passwordHasher.Hash(adminPassword),
-                    Papel = PapelUsuario.Administrador,
-                    AdministradorRaiz = true,
-                    Siape = "ADM-0001",
-                    EmailConfirmado = true,
-                    Ativo = true,
-                    CriadoEm = now,
-                    AtualizadoEm = now
-                };
-                _db.Usuarios.Add(admin);
-                _db.AuditLogs.Add(new AuditLog
-                {
-                    Id = Guid.NewGuid(),
-                    AtorId = admin.Id,
-                    AtorNome = admin.Nome,
-                    AtorEmail = admin.Email,
-                    Acao = "SEED_ADMIN",
-                    TipoAlvo = "Sistema",
-                    AlvoId = admin.Id.ToString(),
-                    RotuloAlvo = $"Administrador inicial semeado ({admin.Email})",
-                    CriadoEm = now
-                });
-                await _db.SaveChangesAsync(ct);
-                _logger.LogInformation("Administrador inicial configurado via SEED_ADMIN_EMAIL ({Email}).", adminEmail);
-            }
+        var configuredAccount = matchingAccounts[0];
+        if (!string.Equals(configuredAccount.Email, adminEmail, StringComparison.Ordinal))
+            throw new InvalidOperationException("A conta indicada por SEED_ADMIN_EMAIL não possui e-mail canônico em minúsculas; corrija o cadastro por procedimento controlado antes de iniciar a API.");
+        if (configuredAccount.Papel != PapelUsuario.Administrador || !configuredAccount.Ativo || configuredAccount.ExcluidoEm is not null)
+            throw new InvalidOperationException("SEED_ADMIN_EMAIL deve corresponder a uma única conta ativa, não excluída logicamente e com papel Administrador.");
+
+        var rootAccounts = await _db.Usuarios.IgnoreQueryFilters()
+            .Where(u => u.AdministradorRaiz)
+            .ToListAsync(ct);
+
+        if (rootAccounts.Count > 1)
+            throw new InvalidOperationException("Há mais de uma conta marcada como administrador raiz; a inicialização foi interrompida para intervenção manual.");
+
+        if (rootAccounts.Count == 1)
+        {
+            var existingRoot = rootAccounts[0];
+            if (existingRoot.Papel != PapelUsuario.Administrador || !existingRoot.Ativo || existingRoot.ExcluidoEm is not null)
+                throw new InvalidOperationException("A conta marcada como administrador raiz está inativa, excluída ou com papel inconsistente; a inicialização foi interrompida para intervenção manual.");
+
+            if (existingRoot.Id != configuredAccount.Id)
+                throw new InvalidOperationException("A conta raiz existente difere da conta indicada por SEED_ADMIN_EMAIL; nenhum privilégio foi transferido. Corrija a configuração ou intervenha manualmente antes de iniciar a API.");
         }
         else
         {
-            _logger.LogWarning("SEED_ADMIN_EMAIL ou SEED_ADMIN_PASSWORD não configurados; seed de administrador ignorado.");
+            configuredAccount.AdministradorRaiz = true;
+            configuredAccount.AtualizadoEm = now;
+            try
+            {
+                // The filtered unique index is the cross-process guard if two
+                // application instances attempt to initialize different roots.
+                await _db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex)
+            {
+                throw new InvalidOperationException("Não foi possível designar a conta raiz. Verifique a restrição única ux_usuarios_admin_raiz e o estado atual do banco antes de reiniciar.", ex);
+            }
         }
 
         // 2. Seed de desenvolvimento (apenas Development + SEED_DEV_ENABLED=true)

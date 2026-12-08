@@ -11,6 +11,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Sge.Application.Abstractions;
 using Sge.Application.DTOs;
+using Sge.Domain.Entities;
+using Sge.Domain.Enums;
 using Sge.Infrastructure.Persistence;
 using Sge.Infrastructure.Security;
 
@@ -115,6 +117,7 @@ public sealed class SgeApiFactory : WebApplicationFactory<Program>
 
     public HttpClient CreateIsolatedClient(string fakeIp = "10.20.0.1")
     {
+        EnsureConfiguredAdminExists();
         var client = CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false,
@@ -122,5 +125,30 @@ public sealed class SgeApiFactory : WebApplicationFactory<Program>
         });
         client.DefaultRequestHeaders.Add("X-Forwarded-For", fakeIp);
         return client;
+    }
+
+    private void EnsureConfiguredAdminExists()
+    {
+        var options = new DbContextOptionsBuilder<SgeDbContext>()
+            .UseInMemoryDatabase(_dbName)
+            .Options;
+        using var db = new SgeDbContext(options);
+        if (db.Usuarios.IgnoreQueryFilters().Any(u => u.Email == AdminEmail)) return;
+
+        var now = DateTimeOffset.UtcNow;
+        db.Usuarios.Add(new Usuario
+        {
+            Id = Guid.NewGuid(),
+            Nome = "Administrador Integração",
+            Email = AdminEmail,
+            SenhaHash = new BcryptPasswordHasher().Hash(AdminPassword),
+            Papel = PapelUsuario.Administrador,
+            Siape = "ADM-IT-0001",
+            EmailConfirmado = true,
+            Ativo = true,
+            CriadoEm = now,
+            AtualizadoEm = now
+        });
+        db.SaveChanges();
     }
 }
