@@ -178,8 +178,19 @@ public sealed class AdminService
         var target = await _db.Usuarios.FirstOrDefaultAsync(u => u.Id == targetId, ct)
             ?? throw new NotFoundException("Usuário não encontrado.");
 
+        if (target.AdministradorRaiz && (nextRole != PapelUsuario.Administrador || !target.Ativo))
+        {
+            await _audit.LogAsync(admin, "TENTATIVA_PROTEGIDA_ADMIN_RAIZ", "Usuario", target.Id.ToString(),
+                target.Nome, new { operation = "ALTERAR_PAPEL", requestedRole = nextRole.ToApiString() }, ct);
+            await _db.SaveChangesAsync(ct);
+            throw new ForbiddenException("O administrador raiz é protegido e não pode ser rebaixado.");
+        }
+
         if (target.Id == adminId && nextRole != PapelUsuario.Administrador)
             throw new ConflictException("Você não pode remover o próprio acesso de Administrador.");
+
+        if (nextRole == PapelUsuario.Professor && string.IsNullOrWhiteSpace(target.Siape))
+            throw new BusinessRuleException("Informe um SIAPE antes de atribuir o perfil de Professor.");
 
         if (target.Papel == PapelUsuario.Administrador && nextRole != PapelUsuario.Administrador)
         {
@@ -211,6 +222,14 @@ public sealed class AdminService
         var admin = await _db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Id == adminId, ct);
         var target = await _db.Usuarios.FirstOrDefaultAsync(u => u.Id == targetId, ct)
             ?? throw new NotFoundException("Usuário não encontrado.");
+
+        if (target.AdministradorRaiz && !isActive)
+        {
+            await _audit.LogAsync(admin, "TENTATIVA_PROTEGIDA_ADMIN_RAIZ", "Usuario", target.Id.ToString(),
+                target.Nome, new { operation = "DESATIVAR_CONTA" }, ct);
+            await _db.SaveChangesAsync(ct);
+            throw new ForbiddenException("A conta do administrador raiz não pode ser desativada.");
+        }
 
         if (target.Id == adminId && !isActive)
             throw new ConflictException("Você não pode desativar sua própria conta de Administrador.");
@@ -498,6 +517,7 @@ public sealed class AdminService
         Role = u.Papel.ToApiString(),
         Matricula = u.Matricula,
         Siape = u.Siape,
+        IsRootAdministrator = u.AdministradorRaiz,
         AvatarUrl = u.AvatarUrl,
         IsActive = u.Ativo,
         EmailConfirmed = u.EmailConfirmado,

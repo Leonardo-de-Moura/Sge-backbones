@@ -5,8 +5,13 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Sge.Application.Common;
 using Sge.Application.DTOs;
+using Sge.Domain.Entities;
+using Sge.Domain.Enums;
+using Sge.Infrastructure.Persistence;
 using Xunit;
 
 namespace Sge.IntegrationTests;
@@ -159,14 +164,44 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         studentClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sSession.Token);
 
         // 1. Teacher creates event & generates QR Code
+        var tooSoonStart = DateTimeOffset.UtcNow.AddHours(23);
+        var tooSoonResp = await teacherClient.PostAsJsonAsync("/api/events", new CreateEventRequestDto
+        {
+            Title = "Evento com antecedência inválida",
+            Description = "A API também deve validar a janela mínima de criação.",
+            Category = "Seminário",
+            Modality = "Presencial",
+            StartDate = tooSoonStart,
+            EndDate = tooSoonStart.AddHours(1),
+            Workload = "1 hora",
+            Location = "Auditório Central",
+            TotalSlots = 10
+        });
+        tooSoonResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var shortStart = DateTimeOffset.UtcNow.AddHours(30);
+        var tooShortResp = await teacherClient.PostAsJsonAsync("/api/events", new CreateEventRequestDto
+        {
+            Title = "Evento com duração inválida",
+            Description = "A API deve rejeitar durações inferiores a quinze minutos.",
+            Category = "Seminário",
+            Modality = "Presencial",
+            StartDate = shortStart,
+            EndDate = shortStart.AddMinutes(14),
+            Workload = "1 hora",
+            Location = "Auditório Central",
+            TotalSlots = 10
+        });
+        tooShortResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
         var createEvResp = await teacherClient.PostAsJsonAsync("/api/events", new CreateEventRequestDto
         {
             Title = "Encontro de Engenharia de Software",
             Description = "Palestras técnicas sobre arquitetura limpa e testes automatizados.",
             Category = "Seminário",
             Modality = "Presencial",
-            StartDate = DateTimeOffset.UtcNow.AddHours(-2),
-            EndDate = DateTimeOffset.UtcNow.AddHours(4),
+            StartDate = DateTimeOffset.UtcNow.AddHours(25),
+            EndDate = DateTimeOffset.UtcNow.AddHours(29),
             Workload = "4 horas",
             Location = "Auditório Central",
             TotalSlots = 40
@@ -174,14 +209,43 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         createEvResp.StatusCode.Should().Be(HttpStatusCode.Created);
         var createdEvent = await ReadEnvelopeAsync<EventDto>(createEvResp);
 
-        var qrResp = await teacherClient.PostAsJsonAsync($"/api/events/{createdEvent.Id}/qrcode", new GenerateQrCodeRequestDto());
+        // Seed an in-progress event in the isolated InMemory database for the QR flow.
+        // The public create API correctly refuses events that start less than 24 hours ahead.
+        var liveStart = DateTimeOffset.UtcNow.AddHours(-2);
+        var liveEntity = new Evento
+        {
+            Id = Guid.NewGuid(),
+            OrganizadorId = Guid.Parse(tSession.User.Id),
+            Titulo = "Evento em Andamento",
+            Descricao = "Evento semeado no banco de teste para validar o check-in QR.",
+            Categoria = "Seminário",
+            Modalidade = ModalidadeEvento.Presencial,
+            DataInicio = liveStart,
+            DataFim = DateTimeOffset.UtcNow.AddHours(4),
+            CargaHoraria = "4 horas",
+            CargaHorariaHoras = 4,
+            Local = "Auditório Central",
+            TotalVagas = 40,
+            Status = StatusEvento.Aberto,
+            CriadoEm = DateTimeOffset.UtcNow,
+            AtualizadoEm = DateTimeOffset.UtcNow
+        };
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SgeDbContext>();
+            db.Eventos.Add(liveEntity);
+            await db.SaveChangesAsync();
+        }
+        var liveEvent = new EventDto { Id = liveEntity.Id.ToString() };
+
+        var qrResp = await teacherClient.PostAsJsonAsync($"/api/events/{liveEvent.Id}/qrcode", new GenerateQrCodeRequestDto());
         qrResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var qrDto = await ReadEnvelopeAsync<EventQrCodeDto>(qrResp);
 
         // 2. Student enrolls and checks in via QR Code
         var enrollResp = await studentClient.PostAsJsonAsync("/api/registrations", new CreateRegistrationRequestDto
         {
-            EventId = Guid.Parse(createdEvent.Id)
+            EventId = Guid.Parse(liveEvent.Id)
         });
         enrollResp.StatusCode.Should().Be(HttpStatusCode.Created);
 
@@ -206,7 +270,7 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         (await ReadEnvelopeAsync<CheckInResultDto>(duplicateCheckInResp)).AlreadyRegistered.Should().BeTrue();
 
         // End the event, then require the responsible teacher to approve the captured check-in.
-        var endEventResp = await teacherClient.PutAsJsonAsync($"/api/events/{createdEvent.Id}", new UpdateEventRequestDto
+        var endEventResp = await teacherClient.PutAsJsonAsync($"/api/events/{liveEvent.Id}", new UpdateEventRequestDto
         {
             EndDate = DateTimeOffset.UtcNow.AddMinutes(-1)
         });
@@ -232,7 +296,7 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         // 3. Teacher issues certificates
         var issueResp = await teacherClient.PostAsJsonAsync("/api/certificates/issue", new IssueCertificatesRequestDto
         {
-            EventId = Guid.Parse(createdEvent.Id)
+            EventId = Guid.Parse(liveEvent.Id)
         });
         issueResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var issueResult = await ReadEnvelopeAsync<IssueResultDto>(issueResp);
@@ -265,6 +329,18 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         admLogin.StatusCode.Should().Be(HttpStatusCode.OK);
         var admSession = await ReadEnvelopeAsync<AuthSessionDto>(admLogin);
         adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", admSession.Token);
+        admSession.User.IsRootAdministrator.Should().BeTrue();
+
+        using var demoteRootRequest = new HttpRequestMessage(HttpMethod.Patch, $"/api/admin/usuarios/{admSession.User.Id}/papel")
+        {
+            Content = JsonContent.Create(new UpdateUserRoleRequestDto { Role = "Aluno" })
+        };
+        (await adminClient.SendAsync(demoteRootRequest)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var deactivateRootRequest = new HttpRequestMessage(HttpMethod.Patch, $"/api/admin/usuarios/{admSession.User.Id}/status")
+        {
+            Content = JsonContent.Create(new UpdateUserStatusRequestDto { IsActive = false })
+        };
+        (await adminClient.SendAsync(deactivateRootRequest)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         var metricsResp = await adminClient.GetAsync("/api/admin/metricas");
         metricsResp.StatusCode.Should().Be(HttpStatusCode.OK);

@@ -13,6 +13,22 @@ public sealed class RegistrationDto
     public string Date { get; init; } = string.Empty;
     public string Status { get; init; } = string.Empty;
     public string TicketCode { get; init; } = string.Empty;
+    public string? MeetingUrl { get; init; }
+}
+
+public sealed class StudentParticipationDto
+{
+    public string EventId { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public DateTimeOffset StartDate { get; init; }
+    public DateTimeOffset EndDate { get; init; }
+    public string Location { get; init; } = string.Empty;
+    public string Modality { get; init; } = string.Empty;
+    public string OrganizerName { get; init; } = string.Empty;
+    public string AttendanceStatus { get; init; } = string.Empty;
+    public string CertificateStatus { get; init; } = string.Empty;
+    public string? CertificateId { get; init; }
 }
 
 public sealed class TicketDetailsDto

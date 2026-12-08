@@ -48,12 +48,12 @@ public sealed class AuthService
         bool autoConfirmEmail = false)
     {
         var email = dto.Email.Trim().ToLowerInvariant();
-        var matricula = dto.Matricula.Trim();
+        var matricula = string.IsNullOrWhiteSpace(dto.Matricula) ? null : dto.Matricula.Trim();
 
         if (await _db.Usuarios.AnyAsync(u => u.Email == email, ct))
             throw new ConflictException("Já existe uma conta cadastrada com este e-mail.");
 
-        if (await _db.Usuarios.AnyAsync(u => u.Matricula == matricula, ct))
+        if (matricula is not null && await _db.Usuarios.AnyAsync(u => u.Matricula == matricula, ct))
             throw new ConflictException("Já existe uma conta cadastrada com esta matrícula.");
 
         var now = _clock.UtcNow;
@@ -450,6 +450,7 @@ public sealed class AuthService
         Role = u.Papel.ToApiString(),
         Matricula = u.Matricula,
         Siape = u.Siape,
+        IsRootAdministrator = u.AdministradorRaiz,
         AvatarUrl = u.AvatarUrl,
         IsActive = u.Ativo,
         EmailConfirmed = u.EmailConfirmado,

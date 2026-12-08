@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Sge.Application.Abstractions;
+using Sge.Application.Common;
 using Sge.Application.DTOs;
 using Sge.Domain.Common;
 using Sge.Domain.Entities;
@@ -123,6 +124,63 @@ public sealed class InscricaoService
         return items.Select(i => MapRegistrationDto(i, i.Evento)).ToList();
     }
 
+    public async Task<PaginatedResult<StudentParticipationDto>> GetMyParticipationsAsync(
+        Guid userId, int page = 1, int pageSize = 20, CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+        var eligible = _db.Inscricoes.AsNoTracking()
+            .Where(i => i.UsuarioId == userId && i.Status == StatusInscricao.Confirmado &&
+                        i.StatusPresenca != StatusPresenca.Ausente && i.CheckInEm != null &&
+                        i.CheckInEm <= _clock.UtcNow && i.Evento != null &&
+                        i.Evento.DataFim <= _clock.UtcNow && i.Evento.Status != StatusEvento.Cancelado)
+            .Select(i => new { i.EventoId, StartDate = i.Evento!.DataInicio });
+        var total = await eligible.Select(i => i.EventoId).Distinct().CountAsync(ct);
+        var pageEventIds = await eligible
+            .Distinct()
+            .OrderByDescending(i => i.StartDate)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(i => i.EventoId)
+            .ToListAsync(ct);
+
+        var registrations = pageEventIds.Count == 0 ? new List<Inscricao>() : await _db.Inscricoes.AsNoTracking()
+            .Include(i => i.Evento).ThenInclude(e => e!.Organizador)
+            .Include(i => i.Certificado)
+            .Where(i => i.UsuarioId == userId && pageEventIds.Contains(i.EventoId) &&
+                        i.Status == StatusInscricao.Confirmado && i.StatusPresenca != StatusPresenca.Ausente &&
+                        i.CheckInEm != null && i.CheckInEm <= _clock.UtcNow && i.Evento != null &&
+                        i.Evento.DataFim <= _clock.UtcNow && i.Evento.Status != StatusEvento.Cancelado)
+            .OrderByDescending(i => i.StatusPresenca == StatusPresenca.Presente)
+            .ThenByDescending(i => i.CheckInEm)
+            .ToListAsync(ct);
+
+        var items = registrations.GroupBy(i => i.EventoId).Select(group => group.First()).Select(i => new StudentParticipationDto
+        {
+            EventId = i.EventoId.ToString(),
+            Title = i.Evento!.Titulo,
+            Description = i.Evento.Descricao,
+            StartDate = i.Evento.DataInicio,
+            EndDate = i.Evento.DataFim,
+            Location = i.Evento.Local,
+            Modality = i.Evento.Modalidade.ToApiString(),
+            OrganizerName = i.Evento.Organizador?.Nome ?? "Docente IFCE",
+            AttendanceStatus = i.StatusPresenca == StatusPresenca.Presente ? "presente_aprovada" : "aguardando_validacao",
+            CertificateStatus = i.StatusPresenca != StatusPresenca.Presente ? "aguardando_validacao" :
+                i.Certificado?.Status == StatusCertificado.Valido ? "disponivel" :
+                i.Certificado?.Status == StatusCertificado.Revogado ? "revogado" : "indisponivel",
+            CertificateId = i.Certificado?.Status == StatusCertificado.Valido ? i.Certificado.Id.ToString() : null
+        }).ToList();
+
+        return new PaginatedResult<StudentParticipationDto>
+        {
+            Items = items,
+            Total = total,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
     public async Task<TicketDetailsDto> GetTicketAsync(Guid registrationId, Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)
     {
         var reg = await _db.Inscricoes
@@ -218,6 +276,8 @@ public sealed class InscricaoService
         EventTitle = ev?.Titulo ?? "Evento IFCE",
         Date = (ev?.DataInicio ?? i.CriadoEm).ToString("dd/MM/yyyy"),
         Status = i.Status.ToApiString(),
-        TicketCode = i.CodigoTicket
+        TicketCode = i.CodigoTicket,
+        MeetingUrl = ev is not null && ev.Status != StatusEvento.Cancelado &&
+                     i.Status == StatusInscricao.Confirmado ? ev.LinkReuniao : null
     };
 }

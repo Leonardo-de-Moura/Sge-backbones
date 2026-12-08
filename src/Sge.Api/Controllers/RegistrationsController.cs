@@ -30,6 +30,14 @@ public sealed class RegistrationsController : ApiControllerBase
         return OkEnvelope(list);
     }
 
+    [HttpGet("my/participations")]
+    public async Task<ActionResult<ApiResponse<PaginatedResult<StudentParticipationDto>>>> GetMyParticipations(
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
+    {
+        var list = await _inscricaoService.GetMyParticipationsAsync(CurrentUserId, page, pageSize, ct);
+        return OkEnvelope(list);
+    }
+
     [HttpGet("{id:guid}/ticket")]
     public async Task<ActionResult<ApiResponse<TicketDetailsDto>>> GetTicket(Guid id, CancellationToken ct)
     {

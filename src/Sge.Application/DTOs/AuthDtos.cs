@@ -10,6 +10,7 @@ public sealed class UserDto
     public string Role { get; init; } = "Aluno";
     public string? Matricula { get; init; }
     public string? Siape { get; init; }
+    public bool IsRootAdministrator { get; init; }
     public string? AvatarUrl { get; init; }
     public bool IsActive { get; init; }
     public bool EmailConfirmed { get; init; }
@@ -46,7 +47,7 @@ public sealed class RegisterStudentRequestDto
 {
     public string Name { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
-    public string Matricula { get; set; } = string.Empty;
+    public string? Matricula { get; set; }
     public string Password { get; set; } = string.Empty;
     public string ConfirmPassword { get; set; } = string.Empty;
 }

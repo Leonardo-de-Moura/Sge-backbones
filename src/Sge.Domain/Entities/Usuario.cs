@@ -14,6 +14,7 @@ public class Usuario
     public string? AvatarUrl { get; set; }
     public bool EmailConfirmado { get; set; }
     public bool Ativo { get; set; } = true;
+    public bool AdministradorRaiz { get; set; }
     public int TentativasFalhas { get; set; }
     public DateTimeOffset? BloqueadoAte { get; set; }
     public DateTimeOffset CriadoEm { get; set; }

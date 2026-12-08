@@ -42,6 +42,15 @@ public sealed class DatabaseSeeder
 
         if (!string.IsNullOrWhiteSpace(adminEmail) && !string.IsNullOrWhiteSpace(adminPassword))
         {
+            var hasRoot = await _db.Usuarios.IgnoreQueryFilters().AnyAsync(u => u.AdministradorRaiz, ct);
+            var configuredRoot = hasRoot ? null : await _db.Usuarios.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(u => u.Email == adminEmail && u.Papel == PapelUsuario.Administrador, ct);
+            if (configuredRoot is not null)
+            {
+                configuredRoot.AdministradorRaiz = true;
+                configuredRoot.AtualizadoEm = now;
+                await _db.SaveChangesAsync(ct);
+            }
             var adminExists = await _db.Usuarios
                 .IgnoreQueryFilters()
                 .AnyAsync(u => u.Email == adminEmail || (u.Papel == PapelUsuario.Administrador && u.ExcluidoEm == null), ct);
@@ -55,6 +64,7 @@ public sealed class DatabaseSeeder
                     Email = adminEmail,
                     SenhaHash = _passwordHasher.Hash(adminPassword),
                     Papel = PapelUsuario.Administrador,
+                    AdministradorRaiz = true,
                     Siape = "ADM-0001",
                     EmailConfirmado = true,
                     Ativo = true,

@@ -97,6 +97,18 @@ public sealed class EventoService
         return MapEventDto(ev, occupied);
     }
 
+    public async Task<EventDto> GetForManagementAsync(Guid id, Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)
+    {
+        var ev = await _db.Eventos.AsNoTracking()
+            .Include(e => e.Organizador)
+            .Include(e => e.Atividades.OrderBy(a => a.Ordem))
+            .FirstOrDefaultAsync(e => e.Id == id, ct)
+            ?? throw new NotFoundException("Evento não encontrado.");
+        EnsureOwnerOrAdmin(ev, actorId, actorRole);
+        var occupied = await GetOccupiedSlotsAsync(ev.Id, ct);
+        return MapEventDto(ev, occupied, includeMeetingUrl: true);
+    }
+
     public async Task<DashboardStatsDto> GetDashboardStatsAsync(Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)
     {
         if (actorRole != PapelUsuario.Professor && actorRole != PapelUsuario.Administrador)
@@ -372,9 +384,9 @@ public sealed class EventoService
             throw new BusinessRuleException("Carga horária deve conter número positivo de horas.");
 
         var start = dto.StartDate.ToUniversalTime();
-        var end = (dto.EndDate ?? dto.StartDate).ToUniversalTime();
-        if (end < start)
-            throw new BusinessRuleException("A data de término não pode ser anterior ao início.");
+        var end = (dto.EndDate ?? dto.StartDate.AddMinutes(15)).ToUniversalTime();
+        ValidateNewSchedule(start, end, _clock.UtcNow);
+        var meetingUrl = NormalizeMeetingUrl(modality, dto.MeetingUrl);
 
         if (dto.Activities is { Count: > 0 })
             ValidateAndNormalizeActivities(dto.Activities, start, end);
@@ -400,6 +412,7 @@ public sealed class EventoService
             VagasOcupadas = 0,
             Status = StatusEvento.Aberto,
             ImagemUrl = string.IsNullOrWhiteSpace(dto.ImageUrl) ? null : dto.ImageUrl.Trim(),
+            LinkReuniao = meetingUrl,
             CriadoEm = now,
             AtualizadoEm = now
         };
@@ -452,6 +465,9 @@ public sealed class EventoService
 
             EnsureOwnerOrAdmin(ev, actorId, actorRole);
 
+            var previousStart = ev.DataInicio;
+            var previousEnd = ev.DataFim;
+
             var oldValues = CaptureParticipantFacingValues(ev);
 
             if (dto.Title is not null) ev.Titulo = dto.Title.Trim();
@@ -465,8 +481,14 @@ public sealed class EventoService
             }
             if (dto.StartDate.HasValue) ev.DataInicio = dto.StartDate.Value.ToUniversalTime();
             if (dto.EndDate.HasValue) ev.DataFim = dto.EndDate.Value.ToUniversalTime();
-            if (ev.DataFim < ev.DataInicio)
-                throw new BusinessRuleException("A data de término não pode ser anterior ao início.");
+            var startChanged = dto.StartDate.HasValue && ev.DataInicio != previousStart;
+            var endChanged = dto.EndDate.HasValue && ev.DataFim != previousEnd;
+            if (startChanged || endChanged)
+            {
+                ValidateEventSchedule(ev.DataInicio, ev.DataFim, _clock.UtcNow, startChanged);
+            }
+            if (dto.Modality is not null || dto.MeetingUrl is not null)
+                ev.LinkReuniao = NormalizeMeetingUrl(ev.Modalidade, dto.MeetingUrl ?? ev.LinkReuniao);
 
             if (dto.Workload is not null)
             {
@@ -658,6 +680,32 @@ public sealed class EventoService
             throw new ForbiddenException("Apenas o professor organizador do evento ou um administrador pode gerenciar este recurso.");
     }
 
+    private static void ValidateNewSchedule(DateTimeOffset start, DateTimeOffset end, DateTimeOffset now)
+    {
+        if (start < now.AddHours(24))
+            throw new BusinessRuleException("O início do evento deve ocorrer pelo menos 24 horas após o horário atual.");
+        if (end < start.AddMinutes(15))
+            throw new BusinessRuleException("O evento deve durar pelo menos 15 minutos.");
+    }
+
+    private static void ValidateEventSchedule(DateTimeOffset start, DateTimeOffset end, DateTimeOffset now, bool startChanged)
+    {
+        if (startChanged && start < now.AddHours(24))
+            throw new BusinessRuleException("A nova data de início deve ocorrer pelo menos 24 horas após o horário atual.");
+        if (end < start.AddMinutes(15))
+            throw new BusinessRuleException("O evento deve durar pelo menos 15 minutos.");
+    }
+
+    private static string? NormalizeMeetingUrl(ModalidadeEvento modality, string? rawUrl)
+    {
+        if (modality != ModalidadeEvento.Online) return null;
+        if (!Uri.TryCreate(rawUrl?.Trim(), UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(uri.Host) ||
+            uri.ToString().Length > 2048)
+            throw new BusinessRuleException("Informe uma URL HTTPS válida para a reunião online.");
+        return uri.ToString();
+    }
+
     private static void ValidateAndNormalizeActivities(
         IReadOnlyList<CreateActivityDto> activities,
         DateTimeOffset eventStart,
@@ -716,7 +764,7 @@ public sealed class EventoService
     private static string FormatDayMonth(DateTimeOffset dt)
         => dt.ToString("dd MMM", PtBrCulture).Replace(".", string.Empty).ToUpperInvariant();
 
-    public static EventDto MapEventDto(Evento ev, int? occupiedSlots = null) => new()
+    public static EventDto MapEventDto(Evento ev, int? occupiedSlots = null, bool includeMeetingUrl = false) => new()
     {
         Id = ev.Id.ToString(),
         Title = ev.Titulo,
@@ -732,6 +780,7 @@ public sealed class EventoService
         EnrolledSlots = occupiedSlots ?? ev.VagasOcupadas,
         Status = ev.Status.ToApiString(),
         ImageUrl = ev.ImagemUrl,
+        MeetingUrl = includeMeetingUrl ? ev.LinkReuniao : null,
         OrganizerId = ev.OrganizadorId.ToString(),
         OrganizerName = ev.Organizador?.Nome ?? "Docente IFCE",
         OrganizerEmail = ev.Organizador?.Email ?? string.Empty,

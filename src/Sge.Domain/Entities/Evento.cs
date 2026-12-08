@@ -23,6 +23,7 @@ public class Evento
     public StatusEvento Status { get; set; } = StatusEvento.Aberto;
     public string? MotivoCancelamento { get; set; }
     public string? ImagemUrl { get; set; }
+    public string? LinkReuniao { get; set; }
 
     public uint RowVersion { get; set; }
     public DateTimeOffset CriadoEm { get; set; }

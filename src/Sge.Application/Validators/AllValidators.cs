@@ -37,8 +37,9 @@ public sealed class RegisterStudentValidator : AbstractValidator<RegisterStudent
     public RegisterStudentValidator()
     {
         RuleFor(x => x.Name).NotEmpty().MinimumLength(3).MaximumLength(150).WithMessage("Informe seu nome completo (mínimo 3 caracteres).");
-        RuleFor(x => x.Email).NotEmpty().EmailAddress().MaximumLength(254).WithMessage("Informe um e-mail institucional válido.");
-        RuleFor(x => x.Matricula).NotEmpty().MinimumLength(4).MaximumLength(40).WithMessage("Informe uma matrícula válida.");
+        RuleFor(x => x.Email).NotEmpty().EmailAddress().MaximumLength(254).WithMessage("Informe um e-mail válido.");
+        RuleFor(x => x.Matricula).Must(value => string.IsNullOrWhiteSpace(value) || value.Trim().Length is >= 4 and <= 40)
+            .WithMessage("A matrícula, quando informada, deve ter entre 4 e 40 caracteres.");
         RuleFor(x => x.Password).StrongPassword();
         RuleFor(x => x.ConfirmPassword).Equal(x => x.Password).WithMessage("As senhas não coincidem.");
     }
@@ -128,9 +129,8 @@ public sealed class CreateEventValidator : AbstractValidator<CreateEventRequestD
             .WithMessage("Informe uma carga horária válida com horas positivas (ex.: 4 horas).");
         RuleFor(x => x.Location).NotEmpty().MinimumLength(3).MaximumLength(200).WithMessage("Informe o local do evento.");
         RuleFor(x => x.TotalSlots).GreaterThan(0).LessThanOrEqualTo(50000).WithMessage("Informe ao menos 1 vaga.");
-        RuleFor(x => x)
-            .Must(x => !x.EndDate.HasValue || x.EndDate.Value >= x.StartDate)
-            .WithMessage("A data/hora de término não pode ser anterior ao início.");
+        RuleFor(x => x).Must(x => (x.EndDate ?? x.StartDate) >= x.StartDate.AddMinutes(15))
+            .WithMessage("O horário de término deve ser posterior ao início e o evento deve durar pelo menos 15 minutos.");
     }
 }
 
@@ -184,7 +184,7 @@ public sealed class QrCheckInValidator : AbstractValidator<QrCheckInRequestDto>
     {
         RuleFor(x => x.Token).NotEmpty().WithMessage("Token do QR Code é obrigatório.");
         RuleFor(x => x.Name).NotEmpty().WithMessage("Nome completo é obrigatório.");
-        RuleFor(x => x.Email).NotEmpty().EmailAddress().WithMessage("E-mail institucional válido é obrigatório.");
+        RuleFor(x => x.Email).NotEmpty().EmailAddress().WithMessage("Informe um e-mail válido.");
     }
 }
 

@@ -48,6 +48,14 @@ public sealed class EventsController : ApiControllerBase
     }
 
     [Authorize(Policy = "ProfessorOrAbove")]
+    [HttpGet("{id:guid}/manage")]
+    public async Task<ActionResult<ApiResponse<EventDto>>> GetForManagement(Guid id, CancellationToken ct)
+    {
+        var item = await _eventoService.GetForManagementAsync(id, CurrentUserId, CurrentUserRole, ct);
+        return OkEnvelope(item);
+    }
+
+    [Authorize(Policy = "ProfessorOrAbove")]
     [HttpGet("dashboard/stats")]
     public async Task<ActionResult<ApiResponse<DashboardStatsDto>>> GetDashboardStats(CancellationToken ct)
     {

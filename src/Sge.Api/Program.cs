@@ -300,7 +300,20 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<SgeDbContext>();
     if (db.Database.IsRelational())
     {
-        await db.Database.MigrateAsync();
+        var pendingMigrations = (await db.Database.GetPendingMigrationsAsync()).ToArray();
+        if (pendingMigrations.Length > 0)
+        {
+            if (app.Environment.IsDevelopment())
+            {
+                await db.Database.MigrateAsync();
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"O banco possui migrations pendentes ({string.Join(", ", pendingMigrations)}). " +
+                    "Aplique-as manualmente antes de iniciar a API em ambiente não Development.");
+            }
+        }
     }
     else
     {

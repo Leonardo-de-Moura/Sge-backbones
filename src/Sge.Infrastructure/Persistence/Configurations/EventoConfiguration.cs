@@ -47,6 +47,7 @@ public sealed class EventoConfiguration : IEntityTypeConfiguration<Evento>
             .IsRequired();
         builder.Property(x => x.MotivoCancelamento).HasColumnName("motivo_cancelamento").HasMaxLength(500);
         builder.Property(x => x.ImagemUrl).HasColumnName("imagem_url").HasMaxLength(500);
+        builder.Property(x => x.LinkReuniao).HasColumnName("link_reuniao").HasMaxLength(2048);
 
         builder.Property(x => x.RowVersion)
             .HasColumnName("xmin")

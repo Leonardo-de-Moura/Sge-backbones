@@ -297,6 +297,11 @@ namespace Sge.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("imagem_url");
 
+                    b.Property<string>("LinkReuniao")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("link_reuniao");
+
                     b.Property<string>("Local")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -467,6 +472,12 @@ namespace Sge.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(true)
                         .HasColumnName("ativo");
+
+                    b.Property<bool>("AdministradorRaiz")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("administrador_raiz");
 
                     b.Property<DateTimeOffset>("CriadoEm")
                         .HasColumnType("timestamp with time zone")
@@ -716,6 +727,11 @@ namespace Sge.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ux_usuarios_siape")
                         .HasFilter("siape IS NOT NULL AND excluido_em IS NULL");
+
+                    b.HasIndex("AdministradorRaiz")
+                        .IsUnique()
+                        .HasDatabaseName("ux_usuarios_admin_raiz")
+                        .HasFilter("administrador_raiz = TRUE");
 
                     b.ToTable("usuarios", (string)null);
 

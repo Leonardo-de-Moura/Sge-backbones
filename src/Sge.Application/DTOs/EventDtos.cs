@@ -60,6 +60,7 @@ public sealed class EventDto
     public int EnrolledSlots { get; init; }
     public string Status { get; init; } = string.Empty;
     public string? ImageUrl { get; init; }
+    public string? MeetingUrl { get; init; }
     public string OrganizerId { get; init; } = string.Empty;
     public string OrganizerName { get; init; } = string.Empty;
     public string OrganizerEmail { get; init; } = string.Empty;
@@ -79,6 +80,7 @@ public sealed class CreateEventRequestDto
     public int TotalSlots { get; set; }
     public string? DayMonth { get; set; }
     public string? ImageUrl { get; set; }
+    public string? MeetingUrl { get; set; }
     public List<CreateActivityDto>? Activities { get; set; }
 }
 
@@ -96,6 +98,7 @@ public sealed class UpdateEventRequestDto
     public string? DayMonth { get; set; }
     public string? Status { get; set; }
     public string? ImageUrl { get; set; }
+    public string? MeetingUrl { get; set; }
     public List<CreateActivityDto>? Activities { get; set; }
 }
 

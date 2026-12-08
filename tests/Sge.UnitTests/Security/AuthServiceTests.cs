@@ -69,6 +69,24 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
+    public async Task RegisterStudentAsync_ShouldAllowAnExternalStudentWithoutMatricula()
+    {
+        var (sut, db, _, _, _) = CreateSut();
+
+        var created = await sut.RegisterStudentAsync(new RegisterStudentRequestDto
+        {
+            Name = "Visitante Externo",
+            Email = "visitante@example.org",
+            Matricula = null,
+            Password = "TestUser@2026!",
+            ConfirmPassword = "TestUser@2026!"
+        }, autoConfirmEmail: true);
+
+        created.Matricula.Should().BeNull();
+        (await db.Usuarios.SingleAsync()).Matricula.Should().BeNull();
+    }
+
+    [Fact]
     public async Task RegisterStudentAsync_ShouldHashPasswordWithBcryptAndStoreHashedConfirmationToken()
     {
         var (sut, db, emailMock, _, tokens) = CreateSut();

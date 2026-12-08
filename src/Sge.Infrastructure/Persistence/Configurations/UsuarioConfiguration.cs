@@ -24,6 +24,8 @@ public sealed class UsuarioConfiguration : IEntityTypeConfiguration<Usuario>
         builder.Property(x => x.AvatarUrl).HasColumnName("avatar_url").HasMaxLength(500);
         builder.Property(x => x.EmailConfirmado).HasColumnName("email_confirmado").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.Ativo).HasColumnName("ativo").HasDefaultValue(true).IsRequired();
+        builder.Property(x => x.AdministradorRaiz).HasColumnName("administrador_raiz").HasDefaultValue(false).IsRequired();
+        builder.HasIndex(x => x.AdministradorRaiz).IsUnique().HasFilter("administrador_raiz = TRUE").HasDatabaseName("ux_usuarios_admin_raiz");
         builder.Property(x => x.TentativasFalhas).HasColumnName("tentativas_falhas").HasDefaultValue(0).IsRequired();
         builder.Property(x => x.BloqueadoAte).HasColumnName("bloqueado_ate");
         builder.Property(x => x.CriadoEm).HasColumnName("criado_em").IsRequired();

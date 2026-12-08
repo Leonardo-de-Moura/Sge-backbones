@@ -58,6 +58,7 @@ public sealed class AdminUserSummaryDto
     public string Role { get; init; } = string.Empty;
     public string? Matricula { get; init; }
     public string? Siape { get; init; }
+    public bool IsRootAdministrator { get; init; }
     public string? AvatarUrl { get; init; }
     public bool IsActive { get; init; }
     public bool EmailConfirmed { get; init; }

@@ -56,6 +56,104 @@ public sealed class DomainServicesTests
     };
 
     [Fact]
+    public async Task EventoService_CreateAsync_Enforces24HoursAnd15MinuteMinimum_AndKeepsOnlineLinkPrivate()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var teacher = MakeUser("Professora", "prof@example.org", PapelUsuario.Professor);
+        db.Usuarios.Add(teacher);
+        await db.SaveChangesAsync();
+        var service = new EventoService(db, clock);
+
+        var atLimit = await service.CreateAsync(teacher.Id, new CreateEventRequestDto
+        {
+            Title = "Encontro Online",
+            Description = "Encontro acadêmico para visitantes externos.",
+            Category = "Palestra",
+            Modality = "Online",
+            StartDate = clock.UtcNow.AddHours(24),
+            EndDate = clock.UtcNow.AddHours(24).AddMinutes(15),
+            Workload = "1 hora",
+            Location = "Online",
+            MeetingUrl = "https://meet.example.org/room",
+            TotalSlots = 10
+        });
+
+        atLimit.MeetingUrl.Should().BeNull(); // Public event response never discloses private meeting links.
+        var eventId = Guid.Parse(atLimit.Id);
+        (await service.GetByIdAsync(eventId)).MeetingUrl.Should().BeNull();
+        (await service.GetForManagementAsync(eventId, teacher.Id, PapelUsuario.Professor)).MeetingUrl
+            .Should().Be("https://meet.example.org/room");
+
+        var changedToInPerson = await service.UpdateAsync(eventId, teacher.Id, PapelUsuario.Professor,
+            new UpdateEventRequestDto { Modality = "Presencial" });
+        changedToInPerson.MeetingUrl.Should().BeNull();
+
+        Func<Task> invalidMeetingLink = async () => await service.CreateAsync(teacher.Id, new CreateEventRequestDto
+        {
+            Title = "Online Sem HTTPS",
+            Description = "Evento online com link de reunião inválido.",
+            Category = "Palestra",
+            Modality = "Online",
+            StartDate = clock.UtcNow.AddDays(3),
+            EndDate = clock.UtcNow.AddDays(3).AddMinutes(15),
+            Workload = "1 hora",
+            Location = "Online",
+            MeetingUrl = "http://meet.example.org/room",
+            TotalSlots = 10
+        });
+        await invalidMeetingLink.Should().ThrowAsync<BusinessRuleException>();
+
+        Func<Task> tooSoon = async () => await service.CreateAsync(teacher.Id, new CreateEventRequestDto
+        {
+            Title = "Evento Muito Próximo",
+            Description = "Evento acadêmico com prazo abaixo do permitido.",
+            Category = "Palestra",
+            Modality = "Presencial",
+            StartDate = clock.UtcNow.AddHours(23).AddMinutes(59),
+            EndDate = clock.UtcNow.AddHours(24),
+            Workload = "1 hora",
+            Location = "Campus",
+            TotalSlots = 10
+        });
+        await tooSoon.Should().ThrowAsync<BusinessRuleException>();
+
+        Func<Task> tooShort = async () => await service.CreateAsync(teacher.Id, new CreateEventRequestDto
+        {
+            Title = "Evento Curto",
+            Description = "Evento acadêmico abaixo da duração mínima.",
+            Category = "Palestra",
+            Modality = "Presencial",
+            StartDate = clock.UtcNow.AddDays(2),
+            EndDate = clock.UtcNow.AddDays(2).AddMinutes(14),
+            Workload = "1 hora",
+            Location = "Campus",
+            TotalSlots = 10
+        });
+        await tooShort.Should().ThrowAsync<BusinessRuleException>();
+    }
+
+    [Fact]
+    public async Task AdminService_ShouldProtectRootAdministratorFromRoleAndStatusChanges()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var admin = MakeUser("Admin Comum", "admin@example.org", PapelUsuario.Administrador);
+        var root = MakeUser("Raiz", "root@example.org", PapelUsuario.Administrador);
+        root.AdministradorRaiz = true;
+        db.Usuarios.AddRange(admin, root);
+        await db.SaveChangesAsync();
+        var audit = new Mock<IAuditService>();
+        var email = new Mock<IEmailService>();
+        var service = new AdminService(db, CreateTokenService(clock), email.Object, clock, audit.Object);
+
+        await FluentActions.Invoking(() => service.UpdateUserRoleAsync(admin.Id, root.Id, "Aluno"))
+            .Should().ThrowAsync<ForbiddenException>();
+        await FluentActions.Invoking(() => service.UpdateUserStatusAsync(admin.Id, root.Id, false))
+            .Should().ThrowAsync<ForbiddenException>();
+    }
+
+    [Fact]
     public async Task EventoService_UpdateAsync_ShouldEnforceOwnershipAndAllowAdminOverride()
     {
         await using var db = CreateDb();
@@ -338,6 +436,51 @@ public sealed class DomainServicesTests
         await db.SaveChangesAsync();
         await inscricaoService.CancelAsync(pending.Id, student1.Id, PapelUsuario.Aluno);
         (await db.Eventos.SingleAsync(e => e.Id == eventId)).VagasOcupadas.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task InscricaoService_GetMyParticipationsAsync_ShouldReturnOnlyEligibleHistoryWithPagination()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var student = MakeUser("Participante", "history@example.org", PapelUsuario.Aluno);
+        var teacher = MakeUser("Docente", "teacher-history@example.org", PapelUsuario.Professor);
+        Evento MakeEvent(string title, StatusEvento status = StatusEvento.Encerrado) => new()
+        {
+            Id = Guid.NewGuid(), OrganizadorId = teacher.Id, Organizador = teacher,
+            Titulo = title, Descricao = "Descrição longa para evento histórico e teste.", Categoria = "Palestra",
+            Modalidade = ModalidadeEvento.Presencial, DataInicio = clock.UtcNow.AddDays(-2),
+            DataFim = clock.UtcNow.AddDays(-1), CargaHoraria = "2 horas", CargaHorariaHoras = 2,
+            Local = "Campus", TotalVagas = 10, Status = status,
+            CriadoEm = clock.UtcNow.AddDays(-3), AtualizadoEm = clock.UtcNow.AddDays(-3)
+        };
+
+        var approvedEvent = MakeEvent("Evento aprovado");
+        var pendingEvent = MakeEvent("Evento aguardando");
+        var cancelledEvent = MakeEvent("Evento cancelado", StatusEvento.Cancelado);
+        var futureCheckInEvent = MakeEvent("Check-in inválido no futuro");
+        db.Usuarios.AddRange(student, teacher);
+        db.Eventos.AddRange(approvedEvent, pendingEvent, cancelledEvent, futureCheckInEvent);
+        db.Inscricoes.AddRange(
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = student.Id, EventoId = approvedEvent.Id, Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Presente, CheckInEm = clock.UtcNow.AddDays(-2), CodigoTicket = "H1", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = student.Id, EventoId = pendingEvent.Id, Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Pendente, CheckInEm = clock.UtcNow.AddDays(-2), CodigoTicket = "H2", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = student.Id, EventoId = cancelledEvent.Id, Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Presente, CheckInEm = clock.UtcNow.AddDays(-2), CodigoTicket = "H3", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = student.Id, EventoId = futureCheckInEvent.Id, Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Presente, CheckInEm = clock.UtcNow.AddMinutes(1), CodigoTicket = "H4", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = Guid.NewGuid(), EventoId = approvedEvent.Id, Status = StatusInscricao.Confirmado, StatusPresenca = StatusPresenca.Presente, CheckInEm = clock.UtcNow.AddDays(-2), CodigoTicket = "H5", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow });
+        await db.SaveChangesAsync();
+
+        var service = new InscricaoService(db, CreateTokenService(clock), clock, new PostgresConstraintViolationDetector());
+        var firstPage = await service.GetMyParticipationsAsync(student.Id, page: 1, pageSize: 1);
+        var secondPage = await service.GetMyParticipationsAsync(student.Id, page: 2, pageSize: 1);
+
+        firstPage.Total.Should().Be(2);
+        firstPage.Items.Should().ContainSingle();
+        secondPage.Items.Should().ContainSingle();
+        firstPage.Items.Single().EventId.Should().NotBe(secondPage.Items.Single().EventId);
+        new[] { firstPage.Items.Single(), secondPage.Items.Single() }
+            .Should().Contain(i => i.AttendanceStatus == "aguardando_validacao");
+        new[] { firstPage.Items.Single(), secondPage.Items.Single() }
+            .Should().Contain(i => i.AttendanceStatus == "presente_aprovada");
     }
 
     [Fact]
@@ -845,7 +988,9 @@ public sealed class DomainServicesTests
         var auditMock = new Mock<IAuditService>();
 
         var admin1 = MakeUser("Admin Um", "admin1@ifce.edu.br", PapelUsuario.Administrador);
+        admin1.Siape = "1842910";
         var admin2 = MakeUser("Admin Dois", "admin2@ifce.edu.br", PapelUsuario.Administrador);
+        admin2.Siape = "1842911";
         var student = MakeUser("Aluno", "aluno@aluno.ifce.edu.br", PapelUsuario.Aluno);
         db.Usuarios.AddRange(admin1, admin2, student);
         await db.SaveChangesAsync();
