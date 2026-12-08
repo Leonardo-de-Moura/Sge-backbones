@@ -20,6 +20,7 @@ public interface ISgeDbContext
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task<T> ExecuteAtomicAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken = default);
+    Task LockEventForAttendanceAsync(Guid eventId, CancellationToken cancellationToken = default);
     void ClearChangeTracker();
 }
 
@@ -47,6 +48,7 @@ public interface IEmailService
 {
     Task SendEmailConfirmationAsync(string toEmail, string recipientName, string rawToken, CancellationToken ct = default);
     Task SendPasswordResetAsync(string toEmail, string recipientName, string rawToken, CancellationToken ct = default);
+    Task SendEventUpdateAsync(string toEmail, string recipientName, EventUpdateEmailDto message, CancellationToken ct = default);
 }
 
 public interface ICertificatePdfGenerator

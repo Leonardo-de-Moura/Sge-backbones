@@ -1,6 +1,9 @@
 using System.Globalization;
+using System.Net.Mail;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Sge.Application.Abstractions;
 using Sge.Application.DTOs;
 using Sge.Domain.Common;
@@ -16,11 +19,19 @@ public sealed class EventoService
 
     private readonly ISgeDbContext _db;
     private readonly IDateTimeProvider _clock;
+    private readonly IEmailService? _emailService;
+    private readonly ILogger<EventoService> _logger;
 
-    public EventoService(ISgeDbContext db, IDateTimeProvider clock)
+    public EventoService(
+        ISgeDbContext db,
+        IDateTimeProvider clock,
+        IEmailService? emailService = null,
+        ILogger<EventoService>? logger = null)
     {
         _db = db;
         _clock = clock;
+        _emailService = emailService;
+        _logger = logger ?? NullLogger<EventoService>.Instance;
     }
 
     public async Task<(IReadOnlyList<EventDto> Items, int Total)> GetEventsAsync(EventFilterQuery query, CancellationToken ct = default)
@@ -196,6 +207,10 @@ public sealed class EventoService
             {
                 e.Id,
                 e.Titulo,
+                OrganizerName = _db.Usuarios.IgnoreQueryFilters()
+                    .Where(u => u.Id == e.OrganizadorId)
+                    .Select(u => u.Nome)
+                    .FirstOrDefault() ?? "Não informado",
                 e.Categoria,
                 e.Status,
                 e.DataInicio,
@@ -238,6 +253,7 @@ public sealed class EventoService
             {
                 Id = ev.Id.ToString(),
                 Title = ev.Titulo,
+                OrganizerName = ev.OrganizerName,
                 Category = ev.Categoria,
                 Status = ev.Status.ToApiString(),
                 StartDate = ev.DataInicio,
@@ -426,93 +442,194 @@ public sealed class EventoService
         UpdateEventRequestDto dto,
         CancellationToken ct = default)
     {
-        var ev = await _db.Eventos
-            .Include(e => e.Organizador)
-            .Include(e => e.Atividades)
-            .FirstOrDefaultAsync(e => e.Id == eventId, ct)
-            ?? throw new NotFoundException("Evento não encontrado.");
-
-        EnsureOwnerOrAdmin(ev, actorId, actorRole);
-
-        if (dto.Title is not null) ev.Titulo = dto.Title.Trim();
-        if (dto.Description is not null) ev.Descricao = dto.Description.Trim();
-        if (dto.Category is not null) ev.Categoria = dto.Category.Trim();
-        if (dto.Modality is not null)
+        var result = await _db.ExecuteAtomicAsync(async transactionCt =>
         {
-            if (!DomainMappings.TryParseModalidade(dto.Modality, out var mod))
-                throw new BusinessRuleException("Modalidade inválida.");
-            ev.Modalidade = mod;
-        }
-        if (dto.StartDate.HasValue) ev.DataInicio = dto.StartDate.Value.ToUniversalTime();
-        if (dto.EndDate.HasValue) ev.DataFim = dto.EndDate.Value.ToUniversalTime();
-        if (ev.DataFim < ev.DataInicio)
-            throw new BusinessRuleException("A data de término não pode ser anterior ao início.");
+            var ev = await _db.Eventos
+                .Include(e => e.Organizador)
+                .Include(e => e.Atividades)
+                .FirstOrDefaultAsync(e => e.Id == eventId, transactionCt)
+                ?? throw new NotFoundException("Evento não encontrado.");
 
-        if (dto.Workload is not null)
-        {
-            var hours = ExtractHours(dto.Workload);
-            if (hours <= 0) throw new BusinessRuleException("Carga horária inválida.");
-            ev.CargaHoraria = dto.Workload.Trim();
-            ev.CargaHorariaHoras = hours;
-        }
-        if (dto.Location is not null) ev.Local = dto.Location.Trim();
-        if (dto.DayMonth is not null) ev.RotuloDiaMes = dto.DayMonth.Trim().ToUpperInvariant();
-        else if (dto.StartDate.HasValue) ev.RotuloDiaMes = FormatDayMonth(ev.DataInicio);
+            EnsureOwnerOrAdmin(ev, actorId, actorRole);
 
-        if (dto.TotalSlots.HasValue)
-        {
-            var calculatedOccupied = await GetOccupiedSlotsAsync(ev.Id, ct);
-            if (calculatedOccupied != ev.VagasOcupadas)
-                throw new ConflictException("O contador de vagas diverge das inscrições confirmadas. Consulte a auditoria de vagas antes de alterar a capacidade.");
-            if (dto.TotalSlots.Value < calculatedOccupied)
-                throw new ConflictException($"Não é possível reduzir as vagas para {dto.TotalSlots.Value} pois já existem {calculatedOccupied} inscrições confirmadas.");
-            ev.TotalVagas = dto.TotalSlots.Value;
-            if (ev.Status == StatusEvento.Esgotado && calculatedOccupied < ev.TotalVagas)
-                ev.Status = StatusEvento.Aberto;
-            else if (ev.Status == StatusEvento.Aberto && calculatedOccupied >= ev.TotalVagas)
-                ev.Status = StatusEvento.Esgotado;
-        }
+            var oldValues = CaptureParticipantFacingValues(ev);
 
-        if (dto.Status is not null)
-        {
-            if (!DomainMappings.TryParseStatusEvento(dto.Status, out var st))
-                throw new BusinessRuleException("Status inválido.");
-            ev.Status = st;
-        }
-
-        if (dto.ImageUrl is not null) ev.ImagemUrl = string.IsNullOrWhiteSpace(dto.ImageUrl) ? null : dto.ImageUrl.Trim();
-
-        if (dto.Activities is not null)
-        {
-            ValidateAndNormalizeActivities(dto.Activities, ev.DataInicio, ev.DataFim);
-            ev.Atividades.Clear();
-            foreach (var act in dto.Activities.OrderBy(a => a.Order).ThenBy(a => a.StartDate))
+            if (dto.Title is not null) ev.Titulo = dto.Title.Trim();
+            if (dto.Description is not null) ev.Descricao = dto.Description.Trim();
+            if (dto.Category is not null) ev.Categoria = dto.Category.Trim();
+            if (dto.Modality is not null)
             {
-                ev.Atividades.Add(new AtividadeEvento
+                if (!DomainMappings.TryParseModalidade(dto.Modality, out var mod))
+                    throw new BusinessRuleException("Modalidade inválida.");
+                ev.Modalidade = mod;
+            }
+            if (dto.StartDate.HasValue) ev.DataInicio = dto.StartDate.Value.ToUniversalTime();
+            if (dto.EndDate.HasValue) ev.DataFim = dto.EndDate.Value.ToUniversalTime();
+            if (ev.DataFim < ev.DataInicio)
+                throw new BusinessRuleException("A data de término não pode ser anterior ao início.");
+
+            if (dto.Workload is not null)
+            {
+                var hours = ExtractHours(dto.Workload);
+                if (hours <= 0) throw new BusinessRuleException("Carga horária inválida.");
+                ev.CargaHoraria = dto.Workload.Trim();
+                ev.CargaHorariaHoras = hours;
+            }
+            if (dto.Location is not null) ev.Local = dto.Location.Trim();
+            if (dto.DayMonth is not null) ev.RotuloDiaMes = dto.DayMonth.Trim().ToUpperInvariant();
+            else if (dto.StartDate.HasValue) ev.RotuloDiaMes = FormatDayMonth(ev.DataInicio);
+
+            if (dto.TotalSlots.HasValue)
+            {
+                var calculatedOccupied = await GetOccupiedSlotsAsync(ev.Id, transactionCt);
+                if (calculatedOccupied != ev.VagasOcupadas)
+                    throw new ConflictException("O contador de vagas diverge das inscrições confirmadas. Consulte a auditoria de vagas antes de alterar a capacidade.");
+                if (dto.TotalSlots.Value < calculatedOccupied)
+                    throw new ConflictException($"Não é possível reduzir as vagas para {dto.TotalSlots.Value} pois já existem {calculatedOccupied} inscrições confirmadas.");
+                ev.TotalVagas = dto.TotalSlots.Value;
+                if (ev.Status == StatusEvento.Esgotado && calculatedOccupied < ev.TotalVagas)
+                    ev.Status = StatusEvento.Aberto;
+                else if (ev.Status == StatusEvento.Aberto && calculatedOccupied >= ev.TotalVagas)
+                    ev.Status = StatusEvento.Esgotado;
+            }
+
+            if (dto.Status is not null)
+            {
+                if (!DomainMappings.TryParseStatusEvento(dto.Status, out var st))
+                    throw new BusinessRuleException("Status inválido.");
+                ev.Status = st;
+            }
+
+            if (dto.ImageUrl is not null) ev.ImagemUrl = string.IsNullOrWhiteSpace(dto.ImageUrl) ? null : dto.ImageUrl.Trim();
+
+            if (dto.Activities is not null)
+            {
+                ValidateAndNormalizeActivities(dto.Activities, ev.DataInicio, ev.DataFim);
+                ev.Atividades.Clear();
+                foreach (var act in dto.Activities.OrderBy(a => a.Order).ThenBy(a => a.StartDate))
                 {
-                    Id = Guid.TryParse(act.Id, out var existingId) ? existingId : Guid.NewGuid(),
-                    EventoId = ev.Id,
-                    Titulo = act.Title.Trim(),
-                    Descricao = string.IsNullOrWhiteSpace(act.Description) ? null : act.Description.Trim(),
-                    Tipo = string.IsNullOrWhiteSpace(act.Type) ? null : act.Type.Trim(),
-                    Horario = string.IsNullOrWhiteSpace(act.Time)
-                        ? FormatActivityTime(act.StartDate, act.EndDate)
-                        : act.Time.Trim(),
-                    DataInicio = act.StartDate?.ToUniversalTime(),
-                    DataFim = act.EndDate?.ToUniversalTime(),
-                    Palestrante = act.Speaker?.Trim(),
-                    Local = act.Location?.Trim(),
-                    VagasDisponiveis = act.AvailableSlots,
-                    Ordem = act.Order
-                });
+                    ev.Atividades.Add(new AtividadeEvento
+                    {
+                        Id = Guid.TryParse(act.Id, out var existingId) ? existingId : Guid.NewGuid(),
+                        EventoId = ev.Id,
+                        Titulo = act.Title.Trim(),
+                        Descricao = string.IsNullOrWhiteSpace(act.Description) ? null : act.Description.Trim(),
+                        Tipo = string.IsNullOrWhiteSpace(act.Type) ? null : act.Type.Trim(),
+                        Horario = string.IsNullOrWhiteSpace(act.Time)
+                            ? FormatActivityTime(act.StartDate, act.EndDate)
+                            : act.Time.Trim(),
+                        DataInicio = act.StartDate?.ToUniversalTime(),
+                        DataFim = act.EndDate?.ToUniversalTime(),
+                        Palestrante = act.Speaker?.Trim(),
+                        Local = act.Location?.Trim(),
+                        VagasDisponiveis = act.AvailableSlots,
+                        Ordem = act.Order
+                    });
+                }
+            }
+
+            ev.AtualizadoEm = _clock.UtcNow;
+
+            await _db.SaveChangesAsync(transactionCt);
+            var changes = BuildParticipantFacingChanges(oldValues, ev);
+            List<(string Name, string Email)> recipients;
+            if (changes.Count == 0 || ev.Status == StatusEvento.Cancelado)
+            {
+                recipients = new List<(string Name, string Email)>();
+            }
+            else
+            {
+                var registeredRecipients = await _db.Inscricoes
+                    .Where(i => i.EventoId == ev.Id && i.Status == StatusInscricao.Confirmado && i.Usuario != null)
+                    .Select(i => new { i.Usuario!.Nome, i.Usuario.Email })
+                    .ToListAsync(transactionCt);
+                recipients = registeredRecipients
+                    .Where(x => MailAddress.TryCreate(x.Email, out _))
+                    .GroupBy(x => x.Email.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .Select(g => (Name: g.First().Nome, Email: g.Key))
+                    .ToList();
+            }
+            var occupiedAfterUpdate = await GetOccupiedSlotsAsync(ev.Id, transactionCt);
+            return (Event: MapEventDto(ev, occupiedAfterUpdate), Changes: changes, Recipients: recipients,
+                EventTitle: ev.Titulo, OrganizerName: ev.Organizador?.Nome ?? string.Empty);
+        }, ct);
+
+        if (result.Changes.Count > 0 && result.Recipients.Count > 0 && _emailService is not null)
+        {
+            var message = new EventUpdateEmailDto
+            {
+                EventTitle = result.EventTitle,
+                OrganizerName = result.OrganizerName,
+                Changes = result.Changes
+            };
+            foreach (var recipient in result.Recipients)
+            {
+                try
+                {
+                    await _emailService.SendEventUpdateAsync(recipient.Email, recipient.Name, message, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    _logger.LogWarning("Envio de notificações do evento {EventId} interrompido após o salvamento da edição.", eventId);
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Falha ao notificar um participante sobre a edição do evento {EventId}.", eventId);
+                }
             }
         }
 
-        ev.AtualizadoEm = _clock.UtcNow;
+        return result.Event;
+    }
 
-        await _db.SaveChangesAsync(ct);
-        var occupiedAfterUpdate = await GetOccupiedSlotsAsync(ev.Id, ct);
-        return MapEventDto(ev, occupiedAfterUpdate);
+    private static Dictionary<string, string> CaptureParticipantFacingValues(Evento ev) => new(StringComparer.Ordinal)
+    {
+        ["Título"] = ev.Titulo,
+        ["Descrição"] = ev.Descricao,
+        ["Categoria"] = ev.Categoria,
+        ["Data de início"] = FormatEmailDate(ev.DataInicio),
+        ["Data de término"] = FormatEmailDate(ev.DataFim),
+        ["Carga horária"] = ev.CargaHoraria,
+        ["Local"] = ev.Local,
+        ["Modalidade"] = ev.Modalidade.ToApiString(),
+        ["Vagas"] = ev.TotalVagas.ToString(CultureInfo.InvariantCulture),
+        ["Situação"] = ev.Status.ToApiString(),
+        ["Programação"] = FormatActivities(ev.Atividades),
+        ["Imagem"] = ev.ImagemUrl ?? string.Empty,
+        ["Data exibida"] = ev.RotuloDiaMes ?? string.Empty
+    };
+
+    private static IReadOnlyList<EventUpdateChangeDto> BuildParticipantFacingChanges(
+        IReadOnlyDictionary<string, string> oldValues,
+        Evento current)
+    {
+        var currentValues = CaptureParticipantFacingValues(current);
+        return oldValues
+            .Where(pair => !string.Equals(pair.Value, currentValues[pair.Key], StringComparison.Ordinal))
+            .Select(pair => new EventUpdateChangeDto
+            {
+                Field = pair.Key,
+                PreviousValue = string.IsNullOrWhiteSpace(pair.Value) ? "Não informado" : pair.Value,
+                CurrentValue = string.IsNullOrWhiteSpace(currentValues[pair.Key]) ? "Não informado" : currentValues[pair.Key]
+            })
+            .ToList();
+    }
+
+    private static string FormatEmailDate(DateTimeOffset value)
+        => value.ToString("dd/MM/yyyy HH:mm zzz", CultureInfo.InvariantCulture);
+
+    private static string FormatActivities(IEnumerable<AtividadeEvento> activities)
+    {
+        var lines = activities.OrderBy(a => a.Ordem)
+            .Select(a => string.Join(" | ", new[]
+            {
+                $"{a.Ordem}. {a.Titulo}", a.Horario, a.Local, a.Descricao, a.Palestrante,
+                a.Tipo, a.DataInicio.HasValue ? FormatEmailDate(a.DataInicio.Value) : null,
+                a.DataFim.HasValue ? FormatEmailDate(a.DataFim.Value) : null,
+                a.VagasDisponiveis?.ToString(CultureInfo.InvariantCulture)
+            }.Where(part => !string.IsNullOrWhiteSpace(part))));
+        return string.Join("\n", lines);
     }
 
     public async Task DeleteAsync(Guid eventId, Guid actorId, PapelUsuario actorRole, CancellationToken ct = default)

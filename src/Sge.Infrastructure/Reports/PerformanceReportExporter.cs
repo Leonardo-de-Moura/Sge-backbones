@@ -15,12 +15,14 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
         var sb = new StringBuilder();
         sb.Append('\uFEFF');
 
-        sb.AppendLine("Título;Categoria;Data;Situação;Local;Vagas;Inscrições ativas;Confirmados;Pendentes;Presenças;Comparecimento (%);Ocupação (%);Tipo de ocupação");
+        sb.AppendLine("Título;Professor responsável;Categoria;Data;Situação;Local;Vagas;Inscrições ativas;Confirmados;Pendentes;Presenças;Comparecimento (%);Ocupação (%);Tipo de ocupação");
         foreach (var item in dashboard.Events)
         {
+            var organizerName = string.IsNullOrWhiteSpace(item.OrganizerName) ? "Não informado" : item.OrganizerName;
             var values = new[]
             {
                 item.Title,
+                organizerName,
                 item.Category,
                 item.StartDate.ToString("dd/MM/yyyy", PtBr),
                 item.Status,
@@ -76,7 +78,7 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
         var eventsSheet = workbook.Worksheets.Add("Eventos");
         var headers = new[]
         {
-            "Título", "Categoria", "Data", "Situação", "Local", "Vagas",
+            "Título", "Professor responsável", "Categoria", "Data", "Situação", "Local", "Vagas",
             "Inscrições ativas", "Confirmados", "Pendentes", "Presenças", "Comparecimento (%)", "Ocupação (%)", "Tipo de ocupação"
         };
         WriteHeader(eventsSheet, headers);
@@ -84,20 +86,22 @@ public sealed class PerformanceReportExporter : IPerformanceReportExporter
         for (var i = 0; i < dashboard.Events.Count; i++)
         {
             var item = dashboard.Events[i];
+            var organizerName = string.IsNullOrWhiteSpace(item.OrganizerName) ? "Não informado" : item.OrganizerName;
             var row = i + 2;
             eventsSheet.Cell(row, 1).Value = item.Title;
-            eventsSheet.Cell(row, 2).Value = item.Category;
-            eventsSheet.Cell(row, 3).Value = item.StartDate.ToString("dd/MM/yyyy", PtBr);
-            eventsSheet.Cell(row, 4).Value = item.Status;
-            eventsSheet.Cell(row, 5).Value = item.Location;
-            eventsSheet.Cell(row, 6).Value = item.TotalSlots;
-            eventsSheet.Cell(row, 7).Value = item.Registrations;
-            eventsSheet.Cell(row, 8).Value = item.ConfirmedParticipants;
-            eventsSheet.Cell(row, 9).Value = item.PendingRegistrations;
-            eventsSheet.Cell(row, 10).Value = item.AttendanceCount;
-            eventsSheet.Cell(row, 11).Value = (double)item.AttendanceRate;
-            eventsSheet.Cell(row, 12).Value = (double)GetExportOccupancyRate(item);
-            eventsSheet.Cell(row, 13).Value = item.Status == "Cancelado" ? "Histórica" : "Operacional";
+            eventsSheet.Cell(row, 2).Value = organizerName;
+            eventsSheet.Cell(row, 3).Value = item.Category;
+            eventsSheet.Cell(row, 4).Value = item.StartDate.ToString("dd/MM/yyyy", PtBr);
+            eventsSheet.Cell(row, 5).Value = item.Status;
+            eventsSheet.Cell(row, 6).Value = item.Location;
+            eventsSheet.Cell(row, 7).Value = item.TotalSlots;
+            eventsSheet.Cell(row, 8).Value = item.Registrations;
+            eventsSheet.Cell(row, 9).Value = item.ConfirmedParticipants;
+            eventsSheet.Cell(row, 10).Value = item.PendingRegistrations;
+            eventsSheet.Cell(row, 11).Value = item.AttendanceCount;
+            eventsSheet.Cell(row, 12).Value = (double)item.AttendanceRate;
+            eventsSheet.Cell(row, 13).Value = (double)GetExportOccupancyRate(item);
+            eventsSheet.Cell(row, 14).Value = item.Status == "Cancelado" ? "Histórica" : "Operacional";
         }
 
         eventsSheet.RangeUsed()?.SetAutoFilter();

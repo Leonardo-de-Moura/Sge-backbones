@@ -39,6 +39,7 @@ public sealed class ParticipantAttendanceDto
     public string Matricula { get; init; } = string.Empty;
     public string Status { get; init; } = "pendente";
     public string RegistrationStatus { get; init; } = "confirmado";
+    public DateTimeOffset? CheckInAt { get; init; }
     public string? AvatarUrl { get; init; }
     public bool CertificateIssued { get; init; }
 }
@@ -71,7 +72,7 @@ public sealed class CheckInResultDto
 {
     public string EventId { get; init; } = string.Empty;
     public string EventTitle { get; init; } = string.Empty;
-    public string Status { get; init; } = "presente";
+    public string Status { get; init; } = "aguardando_aprovacao";
     public DateTimeOffset CheckedInAt { get; init; }
     public bool AlreadyRegistered { get; init; }
 }

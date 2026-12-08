@@ -98,6 +98,91 @@ public sealed class DomainServicesTests
     }
 
     [Fact]
+    public async Task EventoService_UpdateAsync_NotifiesOnlyConfirmedUniqueRecipientsAndKeepsEditOnEmailFailure()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var teacher = MakeUser("Prof Responsável", "prof@ifce.edu.br", PapelUsuario.Professor);
+        var confirmed = MakeUser("Participante", "participante@ifce.edu.br", PapelUsuario.Aluno);
+        var duplicateEmail = MakeUser("Participante duplicado", "PARTICIPANTE@IFCE.EDU.BR", PapelUsuario.Aluno);
+        var pending = MakeUser("Pendente", "pendente@ifce.edu.br", PapelUsuario.Aluno);
+        var cancelled = MakeUser("Cancelado", "cancelado@ifce.edu.br", PapelUsuario.Aluno);
+        var ev = new Evento
+        {
+            Id = Guid.NewGuid(), OrganizadorId = teacher.Id, Organizador = teacher,
+            Titulo = "Encontro acadêmico", Descricao = "Descrição anterior", Categoria = "Seminário",
+            Modalidade = ModalidadeEvento.Presencial, DataInicio = clock.UtcNow.AddDays(2),
+            DataFim = clock.UtcNow.AddDays(2).AddHours(2), CargaHoraria = "2 horas", CargaHorariaHoras = 2,
+            Local = "Auditório A", TotalVagas = 10, VagasOcupadas = 1, Status = StatusEvento.Aberto,
+            CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow
+        };
+        db.Usuarios.AddRange(teacher, confirmed, duplicateEmail, pending, cancelled);
+        db.Eventos.Add(ev);
+        db.Inscricoes.AddRange(
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = confirmed.Id, Usuario = confirmed, EventoId = ev.Id, Evento = ev, Status = StatusInscricao.Confirmado, CodigoTicket = "T1", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = duplicateEmail.Id, Usuario = duplicateEmail, EventoId = ev.Id, Evento = ev, Status = StatusInscricao.Confirmado, CodigoTicket = "T2", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = pending.Id, Usuario = pending, EventoId = ev.Id, Evento = ev, Status = StatusInscricao.Pendente, CodigoTicket = "T3", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow },
+            new Inscricao { Id = Guid.NewGuid(), UsuarioId = cancelled.Id, Usuario = cancelled, EventoId = ev.Id, Evento = ev, Status = StatusInscricao.Cancelado, CodigoTicket = "T4", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow });
+        await db.SaveChangesAsync();
+
+        var email = new Mock<IEmailService>();
+        email.Setup(x => x.SendEventUpdateAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<EventUpdateEmailDto>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Brevo indisponível"));
+        var service = new EventoService(db, clock, email.Object);
+
+        var updated = await service.UpdateAsync(ev.Id, teacher.Id, PapelUsuario.Professor,
+            new UpdateEventRequestDto { Description = "Descrição atualizada" });
+
+        updated.Description.Should().Be("Descrição atualizada");
+        (await db.Eventos.AsNoTracking().SingleAsync(e => e.Id == ev.Id)).Descricao.Should().Be("Descrição atualizada");
+        email.Verify(x => x.SendEventUpdateAsync(
+            "participante@ifce.edu.br", "Participante",
+            It.Is<EventUpdateEmailDto>(m => m.EventTitle == "Encontro acadêmico" &&
+                m.OrganizerName == "Prof Responsável" && m.Changes.Any(c => c.Field == "Descrição" && c.PreviousValue == "Descrição anterior" && c.CurrentValue == "Descrição atualizada")),
+            It.IsAny<CancellationToken>()), Times.Once);
+        email.Verify(x => x.SendEventUpdateAsync(
+            "pendente@ifce.edu.br", It.IsAny<string>(), It.IsAny<EventUpdateEmailDto>(), It.IsAny<CancellationToken>()), Times.Never);
+        email.Verify(x => x.SendEventUpdateAsync(
+            "cancelado@ifce.edu.br", It.IsAny<string>(), It.IsAny<EventUpdateEmailDto>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        await service.UpdateAsync(ev.Id, teacher.Id, PapelUsuario.Professor,
+            new UpdateEventRequestDto { Description = "Descrição atualizada" });
+        email.Verify(x => x.SendEventUpdateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<EventUpdateEmailDto>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task EventoService_UpdateAsync_DoesNotNotifyWhenEventIsCancelled()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var teacher = MakeUser("Prof Responsável", "prof@ifce.edu.br", PapelUsuario.Professor);
+        var student = MakeUser("Participante", "participante@ifce.edu.br", PapelUsuario.Aluno);
+        var ev = new Evento
+        {
+            Id = Guid.NewGuid(), OrganizadorId = teacher.Id, Organizador = teacher,
+            Titulo = "Encontro cancelado", Descricao = "Descrição", Categoria = "Seminário",
+            Modalidade = ModalidadeEvento.Presencial, DataInicio = clock.UtcNow.AddDays(2),
+            DataFim = clock.UtcNow.AddDays(2).AddHours(2), CargaHoraria = "2 horas", CargaHorariaHoras = 2,
+            Local = "Auditório A", TotalVagas = 10, VagasOcupadas = 1, Status = StatusEvento.Cancelado,
+            CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow
+        };
+        db.Usuarios.AddRange(teacher, student);
+        db.Eventos.Add(ev);
+        db.Inscricoes.Add(new Inscricao { Id = Guid.NewGuid(), UsuarioId = student.Id, Usuario = student, EventoId = ev.Id, Evento = ev, Status = StatusInscricao.Confirmado, CodigoTicket = "T1", CriadoEm = clock.UtcNow, AtualizadoEm = clock.UtcNow });
+        await db.SaveChangesAsync();
+
+        var email = new Mock<IEmailService>();
+        var service = new EventoService(db, clock, email.Object);
+        await service.UpdateAsync(ev.Id, teacher.Id, PapelUsuario.Professor,
+            new UpdateEventRequestDto { Description = "Descrição atualizada" });
+
+        email.Verify(x => x.SendEventUpdateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<EventUpdateEmailDto>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task PerformanceDashboard_ShouldIsolateTeachersAndAllowAdminFilter()
     {
         await using var db = CreateDb();
@@ -377,6 +462,7 @@ public sealed class DomainServicesTests
         var adminService = new AdminService(db, tokenService, emailMock.Object, clock, auditMock.Object);
         await adminService.RevokeCertificateAsync(admin.Id, cert.Id, "Presença invalidada na auditoria.");
 
+        ev = await db.Eventos.SingleAsync(e => e.Id == ev.Id);
         ev.DataFim = clock.UtcNow.AddMinutes(1);
         await db.SaveChangesAsync();
         Func<Task> reissueBeforeEventEnd = () => adminService.ReissueCertificateAsync(admin.Id, cert.Id);
@@ -430,6 +516,155 @@ public sealed class DomainServicesTests
 
         Func<Task> downloadRevoked = () => certService.DownloadPdfAsync(cert.Id, student.Id, PapelUsuario.Aluno);
         await downloadRevoked.Should().ThrowAsync<ConflictException>();
+    }
+
+    [Fact]
+    public async Task PresencaService_ShouldCaptureQrDuringEventAndRequireTeacherApprovalAfterEnd()
+    {
+        await using var db = CreateDb();
+        var clock = new FixedClock();
+        var teacher = MakeUser("Prof Presença", "presenca@ifce.edu.br", PapelUsuario.Professor);
+        var otherTeacher = MakeUser("Outro Professor", "outro@ifce.edu.br", PapelUsuario.Professor);
+        var admin = MakeUser("Admin", "admin.presenca@ifce.edu.br", PapelUsuario.Administrador);
+        var student = MakeUser("Aluno Presença", "presenca.aluno@aluno.ifce.edu.br", PapelUsuario.Aluno);
+        var secondStudent = MakeUser("Segundo Aluno", "segundo.aluno@aluno.ifce.edu.br", PapelUsuario.Aluno);
+        var pendingStudent = MakeUser("Aluno Pendente", "pendente.aluno@aluno.ifce.edu.br", PapelUsuario.Aluno);
+        var evento = new Evento
+        {
+            Id = Guid.NewGuid(), OrganizadorId = teacher.Id,
+            Titulo = "Evento com check-in aberto", Descricao = "Captura de presença durante o evento.",
+            Categoria = "Workshop", Modalidade = ModalidadeEvento.Presencial,
+            DataInicio = clock.UtcNow.AddHours(-2), DataFim = clock.UtcNow.AddHours(1),
+            CargaHoraria = "2 horas", CargaHorariaHoras = 2, Local = "Campus Cedro",
+            TotalVagas = 10, VagasOcupadas = 2, Status = StatusEvento.Aberto,
+            CriadoEm = clock.UtcNow.AddDays(-1), AtualizadoEm = clock.UtcNow
+        };
+        var inscricao = new Inscricao
+        {
+            Id = Guid.NewGuid(), UsuarioId = student.Id, EventoId = evento.Id,
+            Status = StatusInscricao.Confirmado, CodigoTicket = "IFCE-ATTENDANCE-TEST",
+            StatusPresenca = StatusPresenca.Pendente, CriadoEm = clock.UtcNow.AddDays(-1), AtualizadoEm = clock.UtcNow
+        };
+        var pendingRegistration = new Inscricao
+        {
+            Id = Guid.NewGuid(), UsuarioId = pendingStudent.Id, EventoId = evento.Id,
+            Status = StatusInscricao.Pendente, CodigoTicket = "IFCE-ATTENDANCE-PENDING",
+            StatusPresenca = StatusPresenca.Pendente, CriadoEm = clock.UtcNow.AddDays(-1), AtualizadoEm = clock.UtcNow
+        };
+        var secondRegistration = new Inscricao
+        {
+            Id = Guid.NewGuid(), UsuarioId = secondStudent.Id, EventoId = evento.Id,
+            Status = StatusInscricao.Confirmado, CodigoTicket = "IFCE-ATTENDANCE-SECOND",
+            StatusPresenca = StatusPresenca.Pendente, CriadoEm = clock.UtcNow.AddDays(-1), AtualizadoEm = clock.UtcNow
+        };
+        db.Usuarios.AddRange(teacher, otherTeacher, admin, student, secondStudent, pendingStudent);
+        db.Eventos.Add(evento);
+        db.Inscricoes.AddRange(inscricao, secondRegistration, pendingRegistration);
+        db.QrCodesEvento.Add(new QrCodeEvento
+        {
+            Id = Guid.NewGuid(), EventoId = evento.Id, CriadoPorId = teacher.Id,
+            Token = "active-qr-during-event", Ativo = true,
+            CriadoEm = clock.UtcNow.AddHours(-2), ExpiraEm = clock.UtcNow.AddHours(2)
+        });
+        await db.SaveChangesAsync();
+
+        var service = new PresencaService(db, CreateTokenService(clock), clock);
+        var checkIn = () => service.CheckInWithQrCodeAsync(student.Id, new QrCheckInRequestDto
+        {
+            Token = "active-qr-during-event", Name = student.Nome, Email = student.Email
+        });
+
+        clock.UtcNow = evento.DataInicio.AddMinutes(-1);
+        Func<Task> beforeWindow = async () => await checkIn();
+        await beforeWindow.Should().ThrowAsync<BusinessRuleException>();
+
+        clock.UtcNow = evento.DataInicio.AddMinutes(1);
+        var captured = await checkIn();
+        captured.Status.Should().Be("aguardando_aprovacao");
+        captured.AlreadyRegistered.Should().BeFalse();
+        var duplicate = await checkIn();
+        duplicate.AlreadyRegistered.Should().BeTrue();
+        duplicate.Status.Should().Be("aguardando_aprovacao");
+        var secondCheckIn = await service.CheckInWithQrCodeAsync(secondStudent.Id, new QrCheckInRequestDto
+        {
+            Token = "active-qr-during-event", Name = secondStudent.Nome, Email = secondStudent.Email
+        });
+        secondCheckIn.Status.Should().Be("aguardando_aprovacao");
+
+        Func<Task> pendingCheckIn = () => service.CheckInWithQrCodeAsync(pendingStudent.Id, new QrCheckInRequestDto
+        {
+            Token = "active-qr-during-event", Name = pendingStudent.Nome, Email = pendingStudent.Email
+        });
+        await pendingCheckIn.Should().ThrowAsync<ForbiddenException>();
+
+        Func<Task> manualBeforeEnd = () => service.UpdateAttendanceAsync(
+            inscricao.Id, teacher.Id, PapelUsuario.Professor, "presente");
+        await manualBeforeEnd.Should().ThrowAsync<BusinessRuleException>();
+        Func<Task> bulkBeforeEnd = () => service.BulkUpdateAttendanceAsync(new BulkAttendanceRequestDto
+        {
+            EventId = evento.Id,
+            Attendances = new List<BulkAttendanceItemDto> { new() { Id = inscricao.Id, Status = "presente" } }
+        }, teacher.Id, PapelUsuario.Professor);
+        await bulkBeforeEnd.Should().ThrowAsync<BusinessRuleException>();
+
+        var savedBeforeApproval = await db.Inscricoes.AsNoTracking().SingleAsync(i => i.Id == inscricao.Id);
+        savedBeforeApproval.StatusPresenca.Should().Be(StatusPresenca.Pendente);
+        savedBeforeApproval.CheckInEm.Should().Be(clock.UtcNow);
+
+        var certificateService = new CertificadoService(
+            db, CreateTokenService(clock), Mock.Of<ICertificatePdfGenerator>(), clock);
+        clock.UtcNow = evento.DataFim;
+        Func<Task> checkInAfterEnd = async () => await checkIn();
+        await checkInAfterEnd.Should().ThrowAsync<BusinessRuleException>();
+        var notIssuedFromProvisionalPresence = await certificateService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = evento.Id }, teacher.Id, PapelUsuario.Professor);
+        notIssuedFromProvisionalPresence.TotalIssued.Should().Be(0);
+
+        Func<Task> wrongTeacherApproval = () => service.UpdateAttendanceAsync(
+            inscricao.Id, otherTeacher.Id, PapelUsuario.Professor, "presente");
+        await wrongTeacherApproval.Should().ThrowAsync<ForbiddenException>();
+
+        await service.BulkUpdateAttendanceAsync(new BulkAttendanceRequestDto
+        {
+            EventId = evento.Id,
+            Attendances = new List<BulkAttendanceItemDto>
+            {
+                new() { Id = inscricao.Id, Status = "ausente" },
+                new() { Id = secondRegistration.Id, Status = "presente" }
+            }
+        }, teacher.Id, PapelUsuario.Professor);
+        var rejected = await db.Inscricoes.AsNoTracking().SingleAsync(i => i.Id == inscricao.Id);
+        rejected.StatusPresenca.Should().Be(StatusPresenca.Ausente);
+        rejected.CheckInEm.Should().Be(captured.CheckedInAt);
+        (await db.Inscricoes.AsNoTracking().SingleAsync(i => i.Id == secondRegistration.Id))
+            .StatusPresenca.Should().Be(StatusPresenca.Presente);
+
+        var approved = await service.UpdateAttendanceAsync(
+            inscricao.Id, admin.Id, PapelUsuario.Administrador, "presente");
+        approved.Status.Should().Be("presente");
+        approved.CheckInAt.Should().Be(captured.CheckedInAt);
+        var issued = await certificateService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = evento.Id }, teacher.Id, PapelUsuario.Professor);
+        issued.TotalIssued.Should().Be(2);
+
+        var adminService = new AdminService(db, CreateTokenService(clock), Mock.Of<IEmailService>(), clock, Mock.Of<IAuditService>());
+        var certificate = await db.Certificados.SingleAsync(c => c.InscricaoId == inscricao.Id);
+        await adminService.RevokeCertificateAsync(admin.Id, certificate.Id, "Teste de elegibilidade pós-aprovação.");
+        inscricao = await db.Inscricoes.SingleAsync(i => i.Id == inscricao.Id);
+        inscricao.StatusPresenca = StatusPresenca.Pendente;
+        await db.SaveChangesAsync();
+        Func<Task> reissueWithoutApproval = () => adminService.ReissueCertificateAsync(admin.Id, certificate.Id);
+        await reissueWithoutApproval.Should().ThrowAsync<ConflictException>();
+
+        evento = await db.Eventos.SingleAsync(e => e.Id == evento.Id);
+        evento.Status = StatusEvento.Cancelado;
+        clock.UtcNow = evento.DataInicio.AddMinutes(5);
+        await db.SaveChangesAsync();
+        Func<Task> checkInAfterEvent = async () => await checkIn();
+        await checkInAfterEvent.Should().ThrowAsync<BusinessRuleException>();
+        Func<Task> issueCancelled = () => certificateService.IssueCertificatesAsync(
+            new IssueCertificatesRequestDto { EventId = evento.Id }, teacher.Id, PapelUsuario.Professor);
+        await issueCancelled.Should().ThrowAsync<ConflictException>();
     }
 
     [Fact]
@@ -524,6 +759,7 @@ public sealed class DomainServicesTests
                 {
                     Id = Guid.NewGuid().ToString(),
                     Title = "Semana de Tecnologia",
+                    OrganizerName = "Prof. Carlos Lima",
                     Category = "Congresso",
                     Status = "Aberto",
                     StartDate = new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero),
@@ -540,6 +776,7 @@ public sealed class DomainServicesTests
                 {
                     Id = Guid.NewGuid().ToString(),
                     Title = "Evento Cancelado",
+                    OrganizerName = "Prof. Ana Souza",
                     Category = "Congresso",
                     Status = "Cancelado",
                     StartDate = new DateTimeOffset(2026, 11, 10, 8, 0, 0, TimeSpan.Zero),
@@ -558,6 +795,7 @@ public sealed class DomainServicesTests
         var xlsx = exporter.GenerateXlsx(dashboard, "indicadores_institucionais_2026");
 
         Encoding.UTF8.GetString(csv).Should().Contain("Semana de Tecnologia");
+        Encoding.UTF8.GetString(csv).Should().Contain("Professor responsável").And.Contain("Prof. Carlos Lima");
         Encoding.UTF8.GetString(csv).Should().Contain("Pendentes");
         Encoding.UTF8.GetString(csv).Should().Contain("Histórica");
         csv.Take(3).Should().Equal(0xEF, 0xBB, 0xBF);

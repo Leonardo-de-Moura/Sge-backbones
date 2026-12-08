@@ -1,5 +1,19 @@
 namespace Sge.Application.DTOs;
 
+public sealed class EventUpdateChangeDto
+{
+    public string Field { get; init; } = string.Empty;
+    public string PreviousValue { get; init; } = string.Empty;
+    public string CurrentValue { get; init; } = string.Empty;
+}
+
+public sealed class EventUpdateEmailDto
+{
+    public string EventTitle { get; init; } = string.Empty;
+    public string OrganizerName { get; init; } = string.Empty;
+    public IReadOnlyList<EventUpdateChangeDto> Changes { get; init; } = Array.Empty<EventUpdateChangeDto>();
+}
+
 public sealed class ActivityDto
 {
     public string Id { get; init; } = string.Empty;
@@ -141,6 +155,7 @@ public sealed class EventPerformanceDto
 {
     public string Id { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
+    public string OrganizerName { get; init; } = string.Empty;
     public string Category { get; init; } = string.Empty;
     public string Status { get; init; } = string.Empty;
     public DateTimeOffset StartDate { get; init; }

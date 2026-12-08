@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Sge.Application.Abstractions;
+using Sge.Application.DTOs;
 using Sge.Infrastructure.Persistence;
 using Sge.Infrastructure.Security;
 
@@ -33,6 +34,9 @@ public sealed class FakeEmailService : IEmailService
         queue.Enqueue(rawToken);
         return Task.CompletedTask;
     }
+
+    public Task SendEventUpdateAsync(string toEmail, string recipientName, EventUpdateEmailDto message, CancellationToken ct = default)
+        => Task.CompletedTask;
 
     public string PopLatestConfirmationToken(string email)
     {

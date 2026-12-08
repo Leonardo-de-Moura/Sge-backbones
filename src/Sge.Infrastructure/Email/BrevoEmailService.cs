@@ -1,9 +1,11 @@
 using System.Net.Http.Json;
 using System.Text.Encodings.Web;
+using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Sge.Application.Abstractions;
+using Sge.Application.DTOs;
 
 namespace Sge.Infrastructure.Email;
 
@@ -82,6 +84,46 @@ public sealed class BrevoEmailService : IEmailService
             </div>";
 
         return SendEmailAsync(toEmail, recipientName, "Redefinição de senha — SGE-IFCE", html, ct);
+    }
+
+    public Task SendEventUpdateAsync(
+        string toEmail,
+        string recipientName,
+        EventUpdateEmailDto message,
+        CancellationToken ct = default)
+    {
+        var safeName = HtmlEncoder.Default.Encode(recipientName);
+        var safeTitle = HtmlEncoder.Default.Encode(message.EventTitle);
+        var safeOrganizer = HtmlEncoder.Default.Encode(message.OrganizerName);
+        var subjectTitle = message.EventTitle.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var changes = new StringBuilder();
+        foreach (var change in message.Changes)
+        {
+            changes.Append("<li style=\"margin:0 0 12px;\"><strong>")
+                .Append(HtmlEncoder.Default.Encode(change.Field))
+                .Append(":</strong><br><span style=\"color:#666;\">")
+                .Append(HtmlEncoder.Default.Encode(change.PreviousValue).Replace("\n", "<br>", StringComparison.Ordinal))
+                .Append("</span><br><span style=\"color:#006A38;font-weight:600;\">")
+                .Append(HtmlEncoder.Default.Encode(change.CurrentValue).Replace("\n", "<br>", StringComparison.Ordinal))
+                .Append("</span></li>");
+        }
+
+        var organizerLine = string.IsNullOrWhiteSpace(message.OrganizerName)
+            ? string.Empty
+            : $"<p>Professor responsável: <strong>{safeOrganizer}</strong></p>";
+        var html = $@"
+            <div style=""font-family:Arial,sans-serif;color:#1A1A1A;max-width:600px;margin:0 auto;padding:24px;line-height:1.5;"">
+              <h2 style=""color:#006A38;"">SGE-IFCE — Atualização de evento</h2>
+              <p>Olá, <strong>{safeName}</strong>.</p>
+              <p>O evento <strong>{safeTitle}</strong>, no qual você possui uma inscrição confirmada, foi atualizado.</p>
+              {organizerLine}
+              <h3>Alterações realizadas</h3>
+              <ul style=""padding-left:20px;"">{changes}</ul>
+              <p>Acesse o SGE-IFCE para consultar os detalhes atualizados do evento.</p>
+              <p>Atenciosamente,<br>Equipe SGE-IFCE</p>
+            </div>";
+
+        return SendEmailAsync(toEmail, recipientName, $"Atualização no evento: {subjectTitle}", html, ct);
     }
 
     private async Task SendEmailAsync(

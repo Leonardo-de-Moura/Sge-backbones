@@ -31,6 +31,8 @@ public enum StatusInscricao
 
 public enum StatusPresenca
 {
+    // With CheckInEm populated, Pendente is a captured QR check-in awaiting teacher review.
+    // Presente is the teacher-approved state; Ausente is rejected/marked absent.
     Pendente = 1,
     Presente = 2,
     Ausente = 3

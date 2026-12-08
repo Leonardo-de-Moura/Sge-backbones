@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Sge.Application.Abstractions;
 using Sge.Domain.Entities;
 
@@ -48,6 +49,21 @@ public sealed class SgeDbContext : DbContext, ISgeDbContext
             ChangeTracker.Clear();
             throw;
         }
+    }
+
+    public async Task LockEventForAttendanceAsync(Guid eventId, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsNpgsql()) return;
+
+        var connection = Database.GetDbConnection();
+        await using var command = connection.CreateCommand();
+        command.Transaction = Database.CurrentTransaction?.GetDbTransaction();
+        command.CommandText = "SELECT id FROM eventos WHERE id = @event_id FOR SHARE";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@event_id";
+        parameter.Value = eventId;
+        command.Parameters.Add(parameter);
+        await command.ExecuteScalarAsync(cancellationToken);
     }
 
     public void ClearChangeTracker() => ChangeTracker.Clear();

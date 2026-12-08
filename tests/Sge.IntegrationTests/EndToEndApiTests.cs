@@ -165,8 +165,8 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
             Description = "Palestras técnicas sobre arquitetura limpa e testes automatizados.",
             Category = "Seminário",
             Modality = "Presencial",
-            StartDate = DateTimeOffset.UtcNow.AddDays(5),
-            EndDate = DateTimeOffset.UtcNow.AddDays(5).AddHours(4),
+            StartDate = DateTimeOffset.UtcNow.AddHours(-2),
+            EndDate = DateTimeOffset.UtcNow.AddHours(4),
             Workload = "4 horas",
             Location = "Auditório Central",
             TotalSlots = 40
@@ -193,7 +193,41 @@ public sealed class EndToEndApiTests : IClassFixture<SgeApiFactory>
         });
         checkInResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var checkInData = await ReadEnvelopeAsync<CheckInResultDto>(checkInResp);
-        checkInData.Status.Should().Be("presente");
+        checkInData.Status.Should().Be("aguardando_aprovacao");
+        checkInData.AlreadyRegistered.Should().BeFalse();
+
+        var duplicateCheckInResp = await studentClient.PostAsJsonAsync("/api/attendance/check-in", new QrCheckInRequestDto
+        {
+            Token = qrDto.Token,
+            Name = "Rafael Moreira",
+            Email = studentEmail
+        });
+        duplicateCheckInResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadEnvelopeAsync<CheckInResultDto>(duplicateCheckInResp)).AlreadyRegistered.Should().BeTrue();
+
+        // End the event, then require the responsible teacher to approve the captured check-in.
+        var endEventResp = await teacherClient.PutAsJsonAsync($"/api/events/{createdEvent.Id}", new UpdateEventRequestDto
+        {
+            EndDate = DateTimeOffset.UtcNow.AddMinutes(-1)
+        });
+        endEventResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var lateCheckInResp = await studentClient.PostAsJsonAsync("/api/attendance/check-in", new QrCheckInRequestDto
+        {
+            Token = qrDto.Token,
+            Name = "Rafael Moreira",
+            Email = studentEmail
+        });
+        lateCheckInResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        var registration = await ReadEnvelopeAsync<RegistrationDto>(enrollResp);
+        var approveResp = await teacherClient.SendAsync(new HttpRequestMessage(
+            HttpMethod.Patch,
+            $"/api/attendance/{registration.Id}")
+        {
+            Content = JsonContent.Create(new UpdateAttendanceRequestDto { Status = "presente" })
+        });
+        approveResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadEnvelopeAsync<ParticipantAttendanceDto>(approveResp)).Status.Should().Be("presente");
 
         // 3. Teacher issues certificates
         var issueResp = await teacherClient.PostAsJsonAsync("/api/certificates/issue", new IssueCertificatesRequestDto
